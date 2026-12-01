@@ -23,9 +23,11 @@ export const FINANCE_MAX_FILE=12*1024*1024;
 export const FINANCE_TYPES=new Set(["application/pdf","image/png","image/jpeg","image/webp"]);
 export type Extracted={
  seller_name:string;buyer_name:string;invoice_number:string;invoice_date:string;due_date:string;
+ document_kind:string;original_invoice_number:string;
  currency:string;total_amount:string;bank_name:string;bank_account:string;bank_swift:string;notes:string;
 };
 export type ParsedInvoice={
+ documentKind:"invoice"|"credit_note";originalInvoiceNumber:string;
  direction:"ar"|"ap"|"unknown";partyRootId:string|null;counterpartyName:string;
  invoiceNumber:string;invoiceDate:string|null;dueDate:string|null;
  currency:string|null;amountMinor:number|null;bankName:string;bankAccount:string;bankSwift:string;
@@ -85,15 +87,17 @@ export async function extractInvoice(input:{entityId:string;bytes:Uint8Array;typ
  else if(input.requestedDirection&&detectedDirection==="unknown")reason+=" Selected AR/AP is unverified; confirm company and direction during review.";
  const counterpartyName=detectedDirection==="unknown"||conflict?"":direction==="ar"?clean(data?.buyer_name):direction==="ap"?clean(data?.seller_name):"";
  const party=direction==="unknown"||detectedDirection==="unknown"?null:await findParty(input.entityId,counterpartyName,direction==="ap"?"supplier":"customer",direction==="ap"?input.sender:"");
+ const documentKind=data?.document_kind?.toLowerCase()==="credit_note"?"credit_note":"invoice";
+ const originalInvoiceNumber=clean(data?.original_invoice_number,100);
  let currency:string|null=null,amountMinor:number|null=null;
  try{
-   if(data?.currency&&data?.total_amount){currency=normalizeCurrency(data.currency);amountMinor=majorToMinor(data.total_amount,currency);if(amountMinor<=0)amountMinor=null;}
+   if(data?.currency&&data?.total_amount){currency=normalizeCurrency(data.currency);amountMinor=majorToMinor(documentKind==="credit_note"?data.total_amount.trim().replace(/^-/,""):data.total_amount,currency);if(amountMinor<=0)amountMinor=null;}
  }catch{currency=null;amountMinor=null;reason+=" Invalid amount or currency.";}
- const check=direction==="ar"?entityBankCheck({invoice_bank_name:data?.bank_name,invoice_bank_account:data?.bank_account,invoice_bank_swift:data?.bank_swift,currency},await listEntityBanks(input.entityId)):direction==="ap"?await bankCheck(input.entityId,party?.root_id||null,clean(data?.bank_account,150)):"unverified";
+ const check=documentKind==="credit_note"?"unverified":direction==="ar"?entityBankCheck({invoice_bank_name:data?.bank_name,invoice_bank_account:data?.bank_account,invoice_bank_swift:data?.bank_swift,currency},await listEntityBanks(input.entityId)):direction==="ap"?await bankCheck(input.entityId,party?.root_id||null,clean(data?.bank_account,150)):"unverified";
  const invoiceDate=validDate(data?.invoice_date),documentDueDate=validDate(data?.due_date);
- const inferred=!!data&&!documentDueDate&&!!invoiceDate;
- const dueDate=documentDueDate||(inferred?dueDatePlus30(invoiceDate):null);
- return {direction,partyRootId:party?.root_id||null,counterpartyName,invoiceNumber:clean(data?.invoice_number,100),
+ const inferred=documentKind==="invoice"&&!!data&&!documentDueDate&&!!invoiceDate;
+ const dueDate=documentKind==="credit_note"?null:documentDueDate||(inferred?dueDatePlus30(invoiceDate):null);
+ return {documentKind,originalInvoiceNumber,direction,partyRootId:party?.root_id||null,counterpartyName,invoiceNumber:clean(data?.invoice_number,100),
    invoiceDate,dueDate,dueDateInferred:inferred,
    currency,amountMinor,bankName:clean(data?.bank_name,150),bankAccount:clean(data?.bank_account,150),bankSwift:clean(data?.bank_swift,80),
    bankCheck:check,extractionStatus:data?"extracted":"needs_manual_review",
@@ -101,7 +105,7 @@ export async function extractInvoice(input:{entityId:string;bytes:Uint8Array;typ
 }
 export async function createInvoice(input:{entityId:string;documentId:string;source:"email"|"manual";sourceEmailId?:string|null;sourceAttachmentId?:string|null;sourceMailAccountId?:string|null;sender:string;parsed:ParsedInvoice}){
  const id=crypto.randomUUID(),p=input.parsed;
- const probe={entityId:input.entityId,invoiceId:id,invoiceNumber:p.invoiceNumber,direction:p.direction,
+ const probe={documentKind:p.documentKind,entityId:input.entityId,invoiceId:id,invoiceNumber:p.invoiceNumber,direction:p.direction,
   partyRootId:p.partyRootId,counterpartyName:p.counterpartyName,invoiceDate:p.invoiceDate,
   currency:p.currency,amountMinor:p.amountMinor};
  const duplicate=await findBusinessInvoiceDuplicate(probe);
@@ -109,10 +113,10 @@ export async function createInvoice(input:{entityId:string;documentId:string;sou
  // A possible business duplicate remains a separate, reviewable invoice and
  // keeps its original R2 document. It is NOT booked until reviewed.
  await run(
-  "INSERT INTO oa_finance_invoice(id,entity_id,direction,party_root_id,counterparty_name,invoice_number,invoice_date,due_date,currency,amount_minor,invoice_bank_account,invoice_bank_name,invoice_bank_swift,sender_email,source,source_email_id,source_attachment_id,document_id,bank_check,extraction_status,extraction_note,source_mail_account_id,invoice_number_key,counterparty_key,duplicate_of_invoice_id,duplicate_status,duplicate_reason,due_date_inferred) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  "INSERT INTO oa_finance_invoice(id,entity_id,direction,party_root_id,counterparty_name,invoice_number,invoice_date,due_date,currency,amount_minor,invoice_bank_account,invoice_bank_name,invoice_bank_swift,sender_email,source,source_email_id,source_attachment_id,document_id,bank_check,extraction_status,extraction_note,source_mail_account_id,invoice_number_key,counterparty_key,duplicate_of_invoice_id,duplicate_status,duplicate_reason,due_date_inferred,document_kind,original_invoice_number) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   [id,input.entityId,p.direction,p.partyRootId,p.counterpartyName,p.invoiceNumber,p.invoiceDate,p.dueDate,p.currency,p.amountMinor,p.bankAccount,p.bankName,p.bankSwift,
    mailAddress(input.sender),input.source,input.sourceEmailId||null,input.sourceAttachmentId||null,input.documentId,p.bankCheck,p.extractionStatus,p.extractionNote,input.sourceMailAccountId||null,
-   fields.invoice_number_key,fields.counterparty_key,fields.duplicate_of_invoice_id,fields.duplicate_status,fields.duplicate_reason,p.dueDateInferred?1:0]
+   fields.invoice_number_key,fields.counterparty_key,fields.duplicate_of_invoice_id,fields.duplicate_status,fields.duplicate_reason,p.dueDateInferred?1:0,p.documentKind,p.originalInvoiceNumber]
  );
  if(duplicate){
   await audit(null,"finance.invoice.possible_duplicate","finance_invoice",id,

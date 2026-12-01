@@ -2,6 +2,7 @@ import {all} from "./db";
 
 export type InvoiceDirection="ar"|"ap"|"unknown";
 export type InvoiceDuplicateInput={
+ documentKind?:"invoice"|"credit_note";
  entityId:string;invoiceId?:string|null;invoiceNumber:string;direction:InvoiceDirection;
  partyRootId?:string|null;counterpartyName?:string|null;
  invoiceDate?:string|null;currency?:string|null;amountMinor?:number|null;
@@ -48,12 +49,12 @@ export async function findBusinessInvoiceDuplicate(input:InvoiceDuplicateInput):
  }>(
   "SELECT id,invoice_number,invoice_date,currency,amount_minor,status "+
   "FROM oa_finance_invoice "+
-  "WHERE entity_id=? AND direction=? AND invoice_number_key=? "+
+  "WHERE entity_id=? AND direction=? AND invoice_number_key=? AND document_kind=? "+
   "AND status<>'rejected' AND id<>? "+
   "AND ( (?<>'' AND party_root_id=?) OR (?<>'' AND counterparty_key=?) ) "+
   "ORDER BY CASE WHEN status IN ('open','settlement_pending','settled') THEN 0 ELSE 1 END, "+
   "created_at ASC,id ASC LIMIT 1",
-  [input.entityId,input.direction,key,input.invoiceId||"",input.partyRootId||"",input.partyRootId||"",partyKey,partyKey]
+  [input.entityId,input.direction,key,input.documentKind||"invoice",input.invoiceId||"",input.partyRootId||"",input.partyRootId||"",partyKey,partyKey]
  );
  const match=matches[0];
  return match?{...match,reason:duplicateReason(input,match)}:null;

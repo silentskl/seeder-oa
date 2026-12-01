@@ -50,9 +50,11 @@ class PartialSettlementTests(unittest.TestCase):
   self.check('open',25000,0)
   self.submit(1,15000)
   self.check('settlement_pending',25000,15000)
+  self.db.executescript((ROOT/"overlay/migrations/9026_finance_invoice_business_dedup.sql").read_text())
+  self.db.executescript((ROOT/"overlay/migrations/9034_finance_credit_notes.sql").read_text())
   api=(ROOT/"overlay/app/api/oa/finance/route.ts").read_text()
   query=next(line.strip().strip(',').strip('"') for line in api.splitlines() if 'SUM(t.paid_minor) AS paid_minor' in line)
-  self.assertEqual(self.db.execute(query,('e',)).fetchone(),('ar','USD',1,100000,25000,15000,75000,1,1,1))
+  self.assertEqual(self.db.execute(query,('e',)).fetchone(),('ar','USD',1,100000,25000,15000,75000,1,1,1,0))
  def test_same_document_cannot_be_counted_twice(self):
   self.migrate()
   self.submit(0,25000); self.decide(0,'approved')
