@@ -39,6 +39,8 @@ assert.throws(()=>classifyInvoiceImport({}));
 for(const stage of ["queued","uploading","saving","extracting"])assert.equal(isUploadTerminal(stage),false);
 for(const stage of ["imported","manual","duplicate","failed"])assert.equal(isUploadTerminal(stage),true);
 const ui=fs.readFileSync(path.join(root,"overlay/components/oa/finance-console.tsx"),"utf8");
+const uiSyntax=ts.createSourceFile("finance-console.tsx",ui,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX).parseDiagnostics;
+assert.deepEqual(uiSyntax.map(d=>ts.flattenDiagnosticMessageText(d.messageText,"\n")),[],"Finance console must parse as valid TSX");
 assert.ok(ui.includes('await uploadInvoiceFile(')&&ui.includes('state:"extracting"')&&ui.includes("uploadRows.map("));
 assert.ok(ui.includes("uploadLock.current")&&ui.includes("await load(company)"));
 const api=fs.readFileSync(path.join(root,"overlay/app/api/oa/finance/route.ts"),"utf8");
