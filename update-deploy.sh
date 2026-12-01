@@ -88,6 +88,8 @@ fi
 # Detect stale high-risk source files, not just the OA console.
 # A partial overlay can leave old unsecured endpoints in production.
 CRITICAL_OA_FILES=(
+  "instrumentation.ts"
+  "lib/oa/runtime-diagnostics.ts"
   "app/api/oa/route.ts"
   "app/api/oa/administrators/route.ts"
   "app/(oa)/admin/oa/access/page.tsx"
@@ -109,6 +111,7 @@ CRITICAL_OA_FILES=(
   "lib/oa/finance.ts"
   "lib/oa/finance-duplicates.ts"
   "lib/oa/finance-review-checks.ts"
+  "lib/oa/finance-entity-banks.ts"
   "lib/oa/finance-i18n.ts"
   "lib/oa/finance-ai.ts"
   "components/oa/finance-ai-panel.tsx"
@@ -219,6 +222,8 @@ python3 "$ROOT/tests/test_admin_permissions_migration.py"
 python3 "$ROOT/tests/test_contracts_migration.py"
 python3 "$ROOT/tests/test_contract_permissions_migration.py"
 python3 "$ROOT/tests/test_billing_permissions_migration.py"
+python3 "$ROOT/tests/test_oa_runtime_isolation.py"
+node "$ROOT/tests/entity-bank-review.test.mjs" "$APP"
 python3 "$ROOT/tests/test_ubuntu_docker_migration.py"
 python3 "$ROOT/tests/test_oa_invite_auth_patcher.py"
 python3 "$ROOT/tests/test_finance_edge_fetch.py"
@@ -243,7 +248,7 @@ echo "$PENDING"
 # Whitelist only migrations reviewed for this production upgrade.
 MIGRATIONS="$(printf '%s\n' "$PENDING" | grep -Eo '[0-9]{4}_[[:alnum:]_-]+\.sql' | sort -u || true)"
 if [[ -n "$MIGRATIONS" ]]; then
-  UNKNOWN="$(printf '%s\n' "$MIGRATIONS" | grep -Ev '^(9007_expense_items|9008_medical_allowance_atomic|9009_expense_category_management|9010_multi_entity_registry|9011_entity_ownership_foundation|9012_entity_settings_categories|9013_entity_employee_profiles|9014_email_log_company|9015_entity_leave_types|9016_entity_medical_allowance|9017_entity_database_guards|9018_entity_invitations|9019_business_travel|9020_finance|9021_finance_mail_accounts|9022_finance_ai_settings|9023_finance_ai_diagnostics|9024_finance_ai_reasoning_effort|9025_finance_mail_backfill|9026_finance_invoice_business_dedup|9027_finance_due_date_inference|9028_oa_administrator_permissions|9029_oa_contract_management|9030_oa_contract_permissions|9031_finance_partial_settlement|9032_oa_billing_permissions)\.sql$' || true)"
+  UNKNOWN="$(printf '%s\n' "$MIGRATIONS" | grep -Ev '^(9007_expense_items|9008_medical_allowance_atomic|9009_expense_category_management|9010_multi_entity_registry|9011_entity_ownership_foundation|9012_entity_settings_categories|9013_entity_employee_profiles|9014_email_log_company|9015_entity_leave_types|9016_entity_medical_allowance|9017_entity_database_guards|9018_entity_invitations|9019_business_travel|9020_finance|9021_finance_mail_accounts|9022_finance_ai_settings|9023_finance_ai_diagnostics|9024_finance_ai_reasoning_effort|9025_finance_mail_backfill|9026_finance_invoice_business_dedup|9027_finance_due_date_inference|9028_oa_administrator_permissions|9029_oa_contract_management|9030_oa_contract_permissions|9031_finance_partial_settlement|9032_oa_billing_permissions|9033_entity_bank_accounts)\.sql$' || true)"
   if [[ -n "$UNKNOWN" ]]; then
     echo "ERROR: unexpected pending migrations: $UNKNOWN" >&2
     exit 1
@@ -383,6 +388,13 @@ PARTIAL_CHECK="$(npx wrangler d1 execute PM_DB --remote --command="SELECT (SELEC
 echo "$PARTIAL_CHECK"
 if ! printf '%s\n' "$PARTIAL_CHECK" | grep -Eq '(^|[[:space:]│])7([[:space:]│]|$)'; then
   echo "ERROR: migration 9031 partial settlement guards missing; refusing deployment." >&2; exit 1
+fi
+# AR cannot operate safely until Entity receiving account schema is present.
+ENTITY_BANK_SCHEMA_CHECK="$(npx wrangler d1 execute PM_DB --remote --command="SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='oa_entity_bank_account';" 2>&1)" || { echo "$ENTITY_BANK_SCHEMA_CHECK" >&2; exit 1; }
+echo "$ENTITY_BANK_SCHEMA_CHECK"
+if ! printf '%s\n' "$ENTITY_BANK_SCHEMA_CHECK" | grep -Eq '(^|[[:space:]│])1([[:space:]│]|$)'; then
+  echo "ERROR: migration 9033 Entity receiving accounts missing; refusing deployment." >&2
+  exit 1
 fi
 # Finance schema must exist before its APIs are published.
 FINANCE_TABLES="$(npx wrangler d1 execute PM_DB --remote --command="SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('oa_finance_party','oa_finance_mailbox','oa_finance_document','oa_finance_invoice','oa_finance_settlement');" 2>&1)" || { echo "$FINANCE_TABLES" >&2; exit 1; }

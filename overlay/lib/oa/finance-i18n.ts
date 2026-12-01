@@ -49,6 +49,7 @@ export function financeError(language:FinanceLanguage,message:string):string{
   [/Settlement amount or invoice state changed/i,"凭证金额或发票状态已变化，系统正在重新加载最新数据。"],
   [/Settlement is (?:no longer|not) pending|Settlement approval conflict/i,"凭证状态已变化，系统正在重新加载最新数据，请核对当前状态。"],
   [/Bank account mismatch: settlement approval blocked|Bank account changed: supplier payment requires re-verification/i,"供应商银行账号未通过复核，请重新验证后再批准付款。"],
+  [/Finance permissions temporarily unavailable/i,"财务权限暂时无法验证，请重试"],
   [/Unauthorized|Forbidden/i,"没有执行此操作的权限"],
   [/Failed to fetch|NetworkError/i,"网络请求失败"],
   [/Possible duplicate invoice/i,"检测到疑似重复发票，请先处理排重提示"],
