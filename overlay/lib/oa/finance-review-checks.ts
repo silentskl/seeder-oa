@@ -6,7 +6,7 @@ export type InvoiceReviewCheck={
  status:"match"|"mismatch"|"missing"|"not_required";
 };
 export type InvoiceReviewCandidate={
- counterparty_name?:unknown;invoice_bank_name?:unknown;
+ direction?:unknown;counterparty_name?:unknown;invoice_bank_name?:unknown;
  invoice_bank_account?:unknown;invoice_bank_swift?:unknown;currency?:unknown;
 };
 export type ApprovedReviewParty={
@@ -19,13 +19,14 @@ function companyKey(v:unknown){
 function bankNameKey(v:unknown){return companyKey(v);}
 function accountKey(v:unknown){return text(v).normalize("NFKC").toUpperCase().replace(/[^A-Z0-9]/g,"");}
 function swiftKey(v:unknown){return accountKey(v);}
-export function invoiceReviewChecks(invoice:InvoiceReviewCandidate,party:ApprovedReviewParty|null|undefined):InvoiceReviewCheck[]{
+export function invoiceReviewChecks(invoice:InvoiceReviewCandidate,party:ApprovedReviewParty|null|undefined,entityBanks:readonly ApprovedReviewParty[]=[]):InvoiceReviewCheck[]{
+ const bank=invoice.direction==='ar'?selectEntityBank(invoice,entityBanks):invoice.direction==='ap'||invoice.direction===undefined?party:null;
  const requiredSwift=text(invoice.currency).toUpperCase()==="USD";
  const source=[
   {field:"company_name" as const,expected:party?.company_name,actual:invoice.counterparty_name,key:companyKey,required:true},
-  {field:"bank_name" as const,expected:party?.bank_name,actual:invoice.invoice_bank_name,key:bankNameKey,required:true},
-  {field:"bank_account" as const,expected:party?.bank_account,actual:invoice.invoice_bank_account,key:accountKey,required:true},
-  {field:"bank_swift" as const,expected:party?.bank_swift,actual:invoice.invoice_bank_swift,key:swiftKey,required:requiredSwift}
+  {field:"bank_name" as const,expected:bank?.bank_name,actual:invoice.invoice_bank_name,key:bankNameKey,required:true},
+  {field:"bank_account" as const,expected:bank?.bank_account,actual:invoice.invoice_bank_account,key:accountKey,required:true},
+  {field:"bank_swift" as const,expected:bank?.bank_swift,actual:invoice.invoice_bank_swift,key:swiftKey,required:requiredSwift}
  ];
  return source.map(f=>{
   const expected=text(f.expected),actual=text(f.actual),a=f.key(f.expected),b=f.key(f.actual);
@@ -35,4 +36,16 @@ export function invoiceReviewChecks(invoice:InvoiceReviewCandidate,party:Approve
 }
 export function invoiceReviewVerified(checks:InvoiceReviewCheck[]){
  return checks.length===4&&checks.every(c=>c.status==="match"||c.status==="not_required");
+}
+
+// All required bank fields must match one registered account, not a mixture.
+export function selectEntityBank(invoice:InvoiceReviewCandidate,banks:readonly ApprovedReviewParty[]){
+ const key=accountKey(invoice.invoice_bank_account);
+ const candidates=key?banks.filter(b=>accountKey(b.bank_account)===key):[];
+ return candidates.find(b=>bankNameKey(b.bank_name)===bankNameKey(invoice.invoice_bank_name)&&(text(invoice.currency).toUpperCase()!=="USD"||swiftKey(b.bank_swift)===swiftKey(invoice.invoice_bank_swift)))||candidates[0]||banks[0];
+}
+export function entityBankCheck(invoice:InvoiceReviewCandidate,banks:readonly ApprovedReviewParty[]):"match"|"missing"|"mismatch"|"unverified"{
+ if(!banks.length)return "unverified";
+ const checks=invoiceReviewChecks({...invoice,direction:"ar"},null,banks).filter(c=>c.field!=="company_name"&&c.status!=="not_required");
+ return checks.some(c=>c.status==="missing")?"missing":checks.every(c=>c.status==="match")?"match":"mismatch";
 }

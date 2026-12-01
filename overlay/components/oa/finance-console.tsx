@@ -87,7 +87,7 @@ export function FinanceConsole({section}:{section:Section}){
  const [balances,setBalances]=useState<FinanceBalanceRow[]>([]);
  const [invoiceOffset,setInvoiceOffset]=useState(0),[hasMoreInvoices,setHasMoreInvoices]=useState(false);
  const [activeTab,setActiveTab]=useState<"data"|"config">("data");
- const [configTab,setConfigTab]=useState<"mailboxes"|"ai"|"calls">("mailboxes");
+ const [configTab,setConfigTab]=useState<"mailboxes"|"ai"|"calls"|"banks">("mailboxes");
  const [statusFilter,setStatusFilter]=useState("all");
  const [config,setConfig]=useState<Row>({mailbox:"",approvers:[],aiConfigured:false,resendConfigured:false});
  const [party,setParty]=useState<Row>({...emptyParty}),[review,setReview]=useState<Row>({...emptyReview});
@@ -221,7 +221,7 @@ export function FinanceConsole({section}:{section:Section}){
  const approved=parties.filter(p=>p.status==="approved"),pending=parties.filter(p=>p.status==="pending");
  const admins:Row[]=config.approvers||[];
  const approvedParty=approved.find(p=>p.root_id===review.party_root_id&&(p.party_type==="both"||p.party_type===(review.direction==="ap"?"supplier":"customer")));
- const checks=invoiceReviewChecks({counterparty_name:review.counterparty_name,invoice_bank_name:review.invoice_bank_name,invoice_bank_account:review.invoice_bank_account,invoice_bank_swift:review.invoice_bank_swift,currency:review.currency},approvedParty);
+ const checks=invoiceReviewChecks({direction:review.direction,counterparty_name:review.counterparty_name,invoice_bank_name:review.invoice_bank_name,invoice_bank_account:review.invoice_bank_account,invoice_bank_swift:review.invoice_bank_swift,currency:review.currency},approvedParty,config.entityBanks||[]);
  const reviewVerified=!!approvedParty&&invoiceReviewVerified(checks);
  const shownInvoices=invoices.filter(i=>i.direction===directionFilter&&(statusFilter==="all"||(statusFilter==="possible_duplicate"?i.duplicate_status==="possible":statusFilter==="partial"?Number(i.paid_minor)>0&&Number(i.remaining_minor)>0:statusFilter==="open"?i.status==="open"&&Number(i.paid_minor)===0:i.status===statusFilter)));
  async function decideSettlement(s:Row,approve:boolean){
@@ -304,10 +304,20 @@ export function FinanceConsole({section}:{section:Section}){
   </>:<>
    {activeTab==="config"&&config.canConfigure===true&&<>
    <div role="tablist" aria-label={t("Finance configuration","财务配置")} className="flex flex-wrap gap-2 border-b pb-2 dark:border-neutral-800">
-    {([["mailboxes",t("Connected company mailboxes","企业财务邮箱")],["ai",t("ModelBridge AI settings","ModelBridge AI 设置")],["calls",t("Recent ModelBridge calls","最近 ModelBridge 调用")]] as const).map(([tab,label])=><button type="button" key={tab} role="tab" aria-selected={configTab===tab} className={btn+(configTab===tab?" bg-neutral-900 text-white dark:bg-white dark:text-black":"")} onClick={()=>setConfigTab(tab)}>{label}</button>)}
+    {([["mailboxes",t("Connected company mailboxes","企业财务邮箱")],["ai",t("ModelBridge AI settings","ModelBridge AI 设置")],["calls",t("Recent ModelBridge calls","最近 ModelBridge 调用")],["banks",t("Company receiving accounts","公司收款账户")]] as const).map(([tab,label])=><button type="button" key={tab} role="tab" aria-selected={configTab===tab} className={btn+(configTab===tab?" bg-neutral-900 text-white dark:bg-white dark:text-black":"")} onClick={()=>setConfigTab(tab)}>{label}</button>)}
    </div>
    {configTab==="ai"&&<FinanceAiPanel key={entity+"-ai"} entityId={entity} lang={lang} mode="settings"/>}
    {configTab==="calls"&&<FinanceAiPanel key={entity+"-calls"} entityId={entity} lang={lang} mode="calls"/>}
+   {configTab==="banks"&&<section className={card}>
+    <h2 className="mb-2 font-semibold">{t("Company receiving accounts","公司收款账户")}</h2>
+    <p className="mb-3 text-sm">{t("AR uses these registered accounts of the selected company. Only super administrators can register or disable accounts.","应收发票与当前公司登记的收款账户核对。仅超级管理员可登记或停用账户。")}</p>
+    {(config.entityBanks||[]).map((b:Row)=><div key={b.id} className="flex flex-wrap items-center gap-3 border-t py-2 text-sm"><span>{b.bank_name} · {b.bank_account} · {b.bank_swift||"—"}</span>{config.canManageEntityBanks&&<button type="button" className={btn} disabled={busy} onClick={()=>{if(window.confirm(t("Disable this receiving account?","确认停用此收款账户？")))void run(()=>request(entity,"entity_bank_disable",{id:b.id}),t("Account disabled.","账户已停用。"));}}>{t("Disable","停用")}</button>}</div>)}
+    {!config.entityBanks?.length&&<p className="text-sm text-neutral-500">{t("No receiving accounts registered.","尚未登记公司收款账户。")}</p>}
+    {config.canManageEntityBanks&&<form className="mt-3 grid gap-2 sm:grid-cols-3" onSubmit={e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);if(!window.confirm(t("Register this independently verified receiving account?","确认登记已独立核实的公司收款账户？")))return;void run(async()=>{await request(entity,"entity_bank_add",{bank_name:f.get("bank_name"),bank_account:f.get("bank_account"),bank_swift:f.get("bank_swift")});form.reset();},t("Account registered.","账户已登记。"));}}>
+     {([["bank_name",t("Bank name","银行名称")],["bank_account",t("Bank account","银行账号")],["bank_swift","SWIFT/BIC"]] as const).map(([name,label])=><label key={name} className="text-xs">{label}<input name={name} className={input} required={name!=="bank_swift"} disabled={busy}/></label>)}
+     <button className={primary} disabled={busy}>{t("Register account","登记账户")}</button>
+    </form>}
+   </section>}
    {configTab==="mailboxes"&&<>
    <MailAccountsPanel entityId={entity} lang={lang}/>
    <details className={card}><summary className="cursor-pointer font-semibold">{t("Legacy Resend forwarding (optional)","旧版 Resend 转发（可选）")}</summary>
@@ -430,16 +440,16 @@ export function FinanceConsole({section}:{section:Section}){
       {([[t("Invoice company name","发票公司名称"),"counterparty_name"],[t("Bank name","银行名称"),"invoice_bank_name"],[t("Bank account","银行账号"),"invoice_bank_account"],[t("SWIFT / BIC (USD only)","SWIFT / BIC（仅 USD 必填）"),"invoice_bank_swift"],[t("Invoice number","发票编号"),"invoice_number"],[t("Invoice date","开票日期"),"invoice_date"],[t("Due date","到期日"),"due_date"],[t("Currency","币种"),"currency"],[t("Total amount","账单金额"),"amount"]] as const).map(([label,k])=><Field key={k} label={label} name={k} value={review[k]} required={["counterparty_name","invoice_bank_name","invoice_bank_account","invoice_number","currency","amount"].includes(k)||(k==="invoice_bank_swift"&&review.currency.trim().toUpperCase()==="USD")} disabled={k==="amount"&&!reviewVerified} onChange={v=>setReview(s=>({...s,[k]:v}))}/>)}
      </div>
      <div role="status" className="rounded-lg border p-3 dark:border-neutral-800">
-      <h3 className="mb-2 font-semibold">{t("Invoice vs approved counterparty","发票与已批准供应商／客户资料对照")}</h3>
+      <h3 className="mb-2 font-semibold">{review.direction==="ar"?t("Invoice vs approved customer and company receiving account","发票与已批准客户及本公司收款账户对照"):t("Invoice vs approved supplier","发票与已批准供应商资料对照")}</h3>
       <div className="overflow-x-auto"><table className="w-full text-left text-xs">
        <thead><tr>{[t("Field","项目"),t("Invoice value","发票值"),t("Approved value","已批准资料"),t("Result","结果")].map(label=><th key={label} className="p-2">{label}</th>)}</tr></thead>
        <tbody>{checks.map(x=><tr key={x.field} className={"border-t "+(x.status==="mismatch"||x.status==="missing"?"bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200":"")}>
-        <td className="p-2">{({company_name:t("Company name","公司名称"),bank_name:t("Bank name","银行名称"),bank_account:t("Bank account","银行账号"),bank_swift:"SWIFT/BIC"} as Record<string,string>)[x.field]}</td>
+        <td className="p-2">{({company_name:review.direction==="ar"?t("Customer name","客户名称"):t("Supplier name","供应商名称"),bank_name:t("Bank name","银行名称"),bank_account:t("Bank account","银行账号"),bank_swift:"SWIFT/BIC"} as Record<string,string>)[x.field]}</td>
         <td className="p-2">{x.actual||"—"}</td><td className="p-2">{x.expected||"—"}</td>
         <td className="p-2 font-semibold">{({match:t("Match","一致"),mismatch:t("Mismatch","不一致"),missing:t("Missing","缺失"),not_required:t("Not required","无需校验")} as Record<string,string>)[x.status]}</td>
        </tr>)}</tbody>
       </table></div>
-      <p className={"mt-2 text-sm "+(reviewVerified?"text-emerald-700 dark:text-emerald-300":"text-red-700 dark:text-red-300")}>{reviewVerified?t("All required fields match. You may confirm the amount.","全部必填资料一致，可以确认金额。"):t("Resolve every mismatch before confirming the amount. SWIFT is required only for USD.","必须先解决全部不一致项才能确认金额。只有 USD 发票要求校验 SWIFT。")}</p>
+      <p className={"mt-2 text-sm "+(reviewVerified?"text-emerald-700 dark:text-emerald-300":"text-red-700 dark:text-red-300")}>{review.direction==="ar"&&!config.entityBanks?.length?t("No company receiving account registered; ask a super administrator to configure it.","本公司尚无登记的收款账户，请超级管理员在财务配置中登记。"):reviewVerified?t("All required fields match. You may confirm the amount.","全部必填资料一致，可以确认金额。"):t("Resolve every mismatch before confirming the amount. SWIFT is required only for USD.","必须先解决全部不一致项才能确认金额。只有 USD 发票要求校验 SWIFT。")}</p>
      </div>
      <button className={primary} disabled={busy||!reviewVerified}>{t("Confirm reviewed invoice","确认金额并审核入账")}</button><button type="button" className={btn+" ml-2"} onClick={()=>setReview({...emptyReview})}>{t("Cancel","取消")}</button>
     </form>

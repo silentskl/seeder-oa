@@ -38,7 +38,7 @@ export function financeError(language:FinanceLanguage,message:string):string{
  if(language==="en")return message;
  const known=[
   [/Duplicate invoice number|duplicate normalized invoice number/i,"已存在相同发票编号，无法重复入账"],
-  [/Invoice review mismatch|correct all required counterparty details/i,"发票与已批准供应商或客户资料不一致，请先更正全部必填校验项"],
+  [/Invoice review mismatch|correct all required counterparty details/i,"发票与已批准往来单位或本公司收款账户资料不一致，请先更正全部必填校验项"],
   [/Bank account verification required/i,"银行账户验证未通过"],
   [/Invoice was already reviewed|Invoice is not awaiting review/i,"发票已被审核或不再处于待审核状态"],
   [/Cannot approve or reject your own proof submission/i,"普通管理员不能审核自己提交的收付款凭证，请由另一名管理员审核。"],

@@ -8,7 +8,8 @@ import {bankCheck,clean,createInvoice,extractInvoice,mailAddress,normalizedBank,
 import {getOaEnv} from "@/lib/oa/env";
 import {runtimeFinanceAiSettings,publicFinanceAiSettings,recentFinanceAiCalls,FinanceAiError} from "@/lib/oa/finance-ai";
 import {majorToMinor,normalizeCurrency} from "@/lib/oa/money";
-import {invoiceReviewChecks,invoiceReviewVerified} from "@/lib/oa/finance-review-checks";
+import {listEntityBanks} from "@/lib/oa/finance-entity-banks";
+import {invoiceReviewChecks,invoiceReviewVerified,entityBankCheck} from "@/lib/oa/finance-review-checks";
 import {duplicateFields,findBusinessInvoiceDuplicate} from "@/lib/oa/finance-duplicates";
 
 export const runtime="nodejs";
@@ -71,7 +72,8 @@ export async function GET(request:NextRequest){
    const offset=Number(request.nextUrl.searchParams.get("offset")||0);
    if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)return fail("Invalid invoice page offset");
    const rows=await all<any>("SELECT i.*,t.paid_minor,t.pending_minor,CASE WHEN i.amount_minor IS NULL THEN NULL ELSE i.amount_minor-t.paid_minor END AS remaining_minor,dup.invoice_number AS duplicate_of_number,dup.status AS duplicate_of_status,dup.document_id AS duplicate_of_document_id,p.company_name AS approved_party_name,p.bank_account AS approved_bank_account,d.original_name AS document_name,a.address AS source_mailbox,a.provider AS source_provider,l.outcome AS last_ai_outcome,l.http_status AS last_ai_http_status,l.response_status AS last_ai_response_status,l.finish_reason AS last_ai_finish_reason,l.output_tokens AS last_ai_output_tokens,l.reasoning_tokens AS last_ai_reasoning_tokens,l.output_types AS last_ai_output_types,l.request_id AS last_ai_request_id,l.created_at AS last_ai_at FROM oa_finance_invoice i JOIN oa_finance_settlement_totals t ON t.entity_id=i.entity_id AND t.invoice_id=i.id LEFT JOIN oa_finance_invoice dup ON dup.id=i.duplicate_of_invoice_id AND dup.entity_id=i.entity_id LEFT JOIN oa_finance_party p ON p.entity_id=i.entity_id AND p.root_id=i.party_root_id AND p.status='approved' LEFT JOIN oa_finance_document d ON d.id=i.document_id AND d.entity_id=i.entity_id LEFT JOIN oa_finance_mail_account a ON a.id=i.source_mail_account_id AND a.entity_id=i.entity_id LEFT JOIN oa_finance_ai_call_log l ON l.id=(SELECT d.id FROM oa_finance_ai_call_log d WHERE d.entity_id=i.entity_id AND d.invoice_id=i.id ORDER BY d.created_at DESC,d.id DESC LIMIT 1) WHERE i.entity_id=? ORDER BY i.created_at DESC,i.id DESC LIMIT 300 OFFSET ?",[entity,offset]);
-   return ok(rows.map(i=>{const expected=normalizedBank(i.approved_bank_account),received=normalizedBank(i.invoice_bank_account);return {...i,bank_check:!i.approved_bank_account?"unverified":!expected||!received?"missing":expected===received?"match":"mismatch",approved_bank_account:undefined};}));
+   const entityBanks=await listEntityBanks(entity);
+   return ok(rows.map(i=>{const expected=normalizedBank(i.approved_bank_account),received=normalizedBank(i.invoice_bank_account);return {...i,bank_check:i.direction==="ar"?entityBankCheck(i,entityBanks):i.direction!=="ap"?"unverified":!i.approved_bank_account?"unverified":!expected||!received?"missing":expected===received?"match":"mismatch",approved_bank_account:undefined};}));
   }
   if(view==="settlements"){
    const rows=await all<any>("SELECT s.*,i.invoice_number,i.direction,i.currency,i.amount_minor AS invoice_amount_minor,i.counterparty_name,i.status AS invoice_status,d.original_name AS proof_name,u.name AS submitter_name,u.email AS submitter_email FROM oa_finance_settlement s JOIN oa_finance_invoice i ON i.id=s.invoice_id AND i.entity_id=s.entity_id JOIN oa_finance_document d ON d.id=s.document_id AND d.entity_id=s.entity_id LEFT JOIN user u ON u.id=s.submitted_by WHERE s.entity_id=? ORDER BY s.submitted_at DESC,s.id DESC LIMIT 300",[entity]);
@@ -85,10 +87,12 @@ export async function GET(request:NextRequest){
     return ok({approvers,mailbox:"",receiveAddress:"",aiConfigured:false,resendConfigured:false});
    }
    const approvers=await all<{id:string;name:string;email:string;is_super_admin:number}>(`SELECT u.id,u.name,u.email,CASE WHEN EXISTS(SELECT 1 FROM oa_platform_administrator p WHERE p.user_id=u.id) THEN 1 ELSE 0 END AS is_super_admin FROM user u WHERE u.disabled_at IS NULL AND (EXISTS(SELECT 1 FROM oa_billing_permission p JOIN oa_entity_member m ON m.entity_id=p.entity_id AND m.user_id=p.user_id AND m.active=1 WHERE p.entity_id=? AND p.user_id=u.id AND p.permission='finance.billing.manage') OR EXISTS(SELECT 1 FROM oa_platform_administrator p WHERE p.user_id=u.id)) ORDER BY u.name,u.email`,[entity]);
-   if(access.role!=="admin")return ok({approvers,mailbox:"",receiveAddress:"",aiConfigured:false,resendConfigured:false,canConfigure:false});
+   const entityBanks=await listEntityBanks(entity);
+   const canManageEntityBanks=await isOaSuperAdmin(access.userId);
+   if(access.role!=="admin")return ok({entityBanks,canManageEntityBanks,approvers,mailbox:"",receiveAddress:"",aiConfigured:false,resendConfigured:false,canConfigure:false});
    const mailbox=await one<{address:string;receive_address:string}>("SELECT address,receive_address FROM oa_finance_mailbox WHERE entity_id=?",[entity]);
    const ai=await publicFinanceAiSettings(entity);
-   return ok({canConfigure:true,mailbox:mailbox?.address||"",receiveAddress:mailbox?.receive_address||"",approvers,aiConfigured:ai.enabled&&ai.api_key_configured||ai.legacy_environment_configured,resendConfigured:!!getOaEnv().financeResendApiKey&&!!getOaEnv().financeResendWebhookSecret});
+   return ok({entityBanks,canManageEntityBanks,canConfigure:true,mailbox:mailbox?.address||"",receiveAddress:mailbox?.receive_address||"",approvers,aiConfigured:ai.enabled&&ai.api_key_configured||ai.legacy_environment_configured,resendConfigured:!!getOaEnv().financeResendApiKey&&!!getOaEnv().financeResendWebhookSecret});
   }
   return fail("Unknown finance view",404);
  }catch(e){if(errorText(e)==="UNAUTHORIZED")return fail("Unauthorized",401);return withAccess(e);}
@@ -103,6 +107,23 @@ export async function POST(request:NextRequest){
   }else{
    if(!await canManageBilling(viewer.id,entity))return fail("Forbidden",403);
    if(action==="set_mailbox"&&access.role!=="admin")return fail("Forbidden",403);
+  }
+  if(action==="entity_bank_add"||action==="entity_bank_disable"){
+   if(!await isOaSuperAdmin(viewer.id))return fail("Forbidden",403);
+   if(action==="entity_bank_add"){
+    const name=clean(body.bank_name,160),account=clean(body.bank_account,150),swift=clean(body.bank_swift,80).toUpperCase();
+    if(!normalizedName(name)||!normalizedBank(account))return fail("Missing company bank name or account");
+    if(swift&&!/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(swift))return fail("Invalid SWIFT/BIC");
+    const id=crypto.randomUUID();
+    await run("INSERT INTO oa_entity_bank_account(id,entity_id,bank_name,bank_account,bank_swift,created_by) VALUES(?,?,?,?,?,?)",[id,entity,name,account,swift,viewer.id]);
+    await audit(viewer.id,"finance.entity_bank.add","entity_bank_account",id,{},entity);
+    return ok({id},201);
+   }
+   const id=clean(body.id,80);
+   const result=await run("UPDATE oa_entity_bank_account SET active=0,disabled_by=?,disabled_at=CURRENT_TIMESTAMP WHERE id=? AND entity_id=? AND active=1",[viewer.id,id,entity]);
+   if(result.meta?.changes!==1)return fail("Bank account not found or already disabled",409);
+   await audit(viewer.id,"finance.entity_bank.disable","entity_bank_account",id,{},entity);
+   return ok({id});
   }
   if(action==="party_propose"){
    const name=clean(body.company_name,250);
@@ -245,14 +266,15 @@ export async function POST(request:NextRequest){
    if(!party||!(party.party_type==="both"||party.party_type===(direction==="ap"?"supplier":"customer")))throw new Error("Select an approved matching supplier/customer");
    const number=clean(body.invoice_number,100);if(!number)throw new Error("Missing invoice number");
    const currency=normalizeCurrency(body.currency);
-   // Authoritative, live comparison against the approved counterparty version.
+   // AR uses registered Entity accounts; AP uses the approved supplier.
+   const entityBanks=direction==="ar"?await listEntityBanks(entity):[];
    // SWIFT is required for USD only; all other fields are always required.
-   const checked=invoiceReviewChecks({
+   const checked=invoiceReviewChecks({direction,
     counterparty_name:clean(body.counterparty_name,300),
     invoice_bank_name:clean(body.invoice_bank_name,160),
     invoice_bank_account:clean(body.invoice_bank_account,150),
     invoice_bank_swift:clean(body.invoice_bank_swift,80),currency
-   },party);
+   },party,entityBanks);
    if(!invoiceReviewVerified(checked)){
     return NextResponse.json({ok:false,error:"Invoice review mismatch; correct all required counterparty details before confirming the amount.",
      checks:checked},{status:409});
@@ -263,7 +285,7 @@ export async function POST(request:NextRequest){
    const inferred=(!submittedDue&&!!invoiceDate)||(previousWasInferred&&prev.invoice_date!==invoiceDate);
    const dueDate=inferred?dueDatePlus30(invoiceDate):submittedDue;
    const account=clean(body.invoice_bank_account,150);
-   const bank=await bankCheck(entity,root,account);
+   const bank=direction==="ar"?"match":await bankCheck(entity,root,account);
    // For AP, the beneficiary account must match the currently approved supplier bank record.
    if(direction==="ap"&&bank!=="match")throw new Error("Bank account verification required before an AP invoice can be opened");
    const probe={entityId:entity,invoiceId:id,invoiceNumber:number,direction:direction as "ar"|"ap",
