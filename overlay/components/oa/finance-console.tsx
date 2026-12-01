@@ -39,8 +39,8 @@ async function request(entityId:string,action:string,data:Record<string,unknown>
 }
 let financeReadSequence=0;
 const freshRead=()=> "&_fresh="+Date.now()+"-"+(++financeReadSequence);
-async function fetchView(entityId:string,view:string,scope="ledger"){
- const res=await fetch("/api/oa/finance?entity_id="+encodeURIComponent(entityId)+"&view="+encodeURIComponent(view)+freshRead()+"&scope="+encodeURIComponent(scope),{cache:"no-store"});
+async function fetchView(entityId:string,view:string,scope="ledger",invoiceId=""){
+ const res=await fetch("/api/oa/finance?entity_id="+encodeURIComponent(entityId)+"&view="+encodeURIComponent(view)+freshRead()+"&scope="+encodeURIComponent(scope)+(invoiceId?"&invoice_id="+encodeURIComponent(invoiceId):""),{cache:"no-store"});
  const json=await res.json().catch(()=>null);
  if(!res.ok||!json?.ok)throw new Error(json?.error||"Unable to load "+view);
  return json.data;
@@ -84,6 +84,8 @@ export function FinanceConsole({section}:{section:Section}){
  const requestVersion=useRef(0);
  const [entity,setEntity]=useState("legacy-primary"),[entities,setEntities]=useState<Row[]>([]);
  const [parties,setParties]=useState<Row[]>([]),[invoices,setInvoices]=useState<Row[]>([]),[settlements,setSettlements]=useState<Row[]>([]);
+ const settlementInvoiceRef=useRef("");
+ const [settlementInvoice,setSettlementInvoice]=useState("");
  const [balances,setBalances]=useState<FinanceBalanceRow[]>([]);
  const [invoiceOffset,setInvoiceOffset]=useState(0),[hasMoreInvoices,setHasMoreInvoices]=useState(false);
  const [activeTab,setActiveTab]=useState<"data"|"config">("data");
@@ -121,7 +123,7 @@ export function FinanceConsole({section}:{section:Section}){
   ];
   if(section!=="parties")jobs.push(
    refresh(()=>fetchInvoicePage(id,0),i=>{setInvoices(i);setInvoiceOffset(i.length);setHasMoreInvoices(i.length===300);}),
-   refresh(()=>fetchView(id,"settlements"),setSettlements),
+   settlementInvoiceRef.current?refresh(()=>fetchView(id,"settlements","ledger",settlementInvoiceRef.current),setSettlements):refresh(()=>fetchView(id,"settlements"),setSettlements),
    refresh(()=>fetchView(id,"balances"),setBalances)
   );
   const results=await Promise.all(jobs);
@@ -198,7 +200,7 @@ export function FinanceConsole({section}:{section:Section}){
   if(uploadLock.current)return;
   setUploadRows([]);setUploadRefreshing(false);
   setSettlementFeedback(null);setRefreshWarning(false);
-  selectedEntity.current=id;requestVersion.current++;
+  selectedEntity.current=id;requestVersion.current++;settlementInvoiceRef.current="";setSettlementInvoice("");
   setEntity(id);setLoading(true);setError("");setNotice("");setParty({...emptyParty});setReview({...emptyReview});setActiveTab("data");setConfigTab("mailboxes");setParties([]);setInvoices([]);setSettlements([]);setBalances([]);setConfig({});setInvoiceOffset(0);setHasMoreInvoices(false);
   window.sessionStorage.setItem("oa.selectedEntity",id);
   void load(id).catch(e=>setError(String(e))).finally(()=>setLoading(false));
@@ -225,7 +227,23 @@ export function FinanceConsole({section}:{section:Section}){
  const checks=invoiceReviewChecks({direction:review.direction,counterparty_name:review.counterparty_name,invoice_bank_name:review.invoice_bank_name,invoice_bank_account:review.invoice_bank_account,invoice_bank_swift:review.invoice_bank_swift,currency:review.currency},approvedParty,config.entityBanks||[]);
  const isCreditReview=review.document_kind==="credit_note";
  const reviewVerified=!!approvedParty&&(isCreditReview?checks[0]?.status==="match":invoiceReviewVerified(checks));
- const shownInvoices=invoices.filter(i=>i.direction===directionFilter&&(statusFilter==="all"||(statusFilter==="credit_note"?i.document_kind==="credit_note":statusFilter==="possible_duplicate"?i.duplicate_status==="possible":statusFilter==="partial"?Number(i.paid_minor)>0&&Number(i.remaining_minor)>0:statusFilter==="open"?i.status==="open"&&Number(i.paid_minor)===0:i.status===statusFilter)));
+ const shownInvoices=invoices.filter(i=>i.direction===directionFilter&&(statusFilter==="all"||(statusFilter==="overpaid"?Number(i.overpaid_minor)>0:statusFilter==="credit_note"?i.document_kind==="credit_note":statusFilter==="possible_duplicate"?i.duplicate_status==="possible":statusFilter==="partial"?Number(i.paid_minor)>0&&Number(i.remaining_minor)>0:statusFilter==="open"?i.status==="open"&&Number(i.paid_minor)===0:i.status===statusFilter)));
+ async function showInvoiceProofs(id:string){
+  if(busy)return;
+  const company=entity;
+  setBusy(true);setError("");
+  try{const rows=await fetchView(company,"settlements","ledger",id);if(selectedEntity.current!==company)return;settlementInvoiceRef.current=id;setSettlementInvoice(id);setSettlements(rows);document.getElementById("finance-settlement-proofs")?.scrollIntoView({behavior:"smooth",block:"start"});}
+  catch(e){if(selectedEntity.current===company)setError(e instanceof Error?e.message:String(e));}
+  finally{setBusy(false);}
+ }
+ async function withdrawFinance(action:"settlement_reverse"|"invoice_withdraw",id:string){
+  if(busy)return;
+  const reason=window.prompt(action==="settlement_reverse"?t("Reverse ONLY an incorrect receipt/payment approval. This does not refund money. Reason (at least 8 characters):","仅撤回错误的收付款确认，不代表实际退款。请输入撤回原因（至少8个字符）："):t("Return invoice to review. Reason (at least 8 characters):","将发票撤回待审核。请输入原因（至少8个字符）："));
+  if(reason===null)return;
+  if(reason.trim().length<8){setError(t("Withdrawal reason must contain at least 8 characters","撤回原因至少8个字符"));return;}
+  if(!window.confirm(t("Confirm withdrawal? Original records will be retained.","确认撤回？原始记录将保留。")))return;
+  await run(()=>request(entity,action,{id,reason}),t("Withdrawal recorded; balances refreshed.","撤回已记录，账款余额已刷新。"));
+ }
  async function decideSettlement(s:Row,approve:boolean){
   if(busy||s.decision_block_reason)return;
   const note=approve?"":window.prompt(t("Rejection note","拒绝说明"));
@@ -343,7 +361,7 @@ export function FinanceConsole({section}:{section:Section}){
     <div className="flex flex-wrap items-center gap-2">
      {( [["ar",t("Accounts receivable","应收账款")],["ap",t("Accounts payable","应付账款")],["unknown",t("Unclassified","待分类")]] as const).map(([v,label])=><button key={v} type="button" className={btn+(directionFilter===v?" font-bold underline":"")} disabled={busy} onClick={()=>{setDirectionFilter(v);setStatusFilter("all");}}>{label}</button>)}
      <select aria-label={t("Filter invoice status","筛选发票状态")} className={input+" max-w-52"} value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>
-      <option value="all">{t("All statuses","全部状态")}</option><option value="credit_note">{t("Credit Notes","贷项通知单")}</option><option value="possible_duplicate">{t("Possible duplicates","疑似重复")}</option><option value="needs_review">{t("Needs review","待审核")}</option>
+      <option value="all">{t("All statuses","全部状态")}</option><option value="overpaid">{t("Overpaid","多付款待处理")}</option><option value="credit_note">{t("Credit Notes","贷项通知单")}</option><option value="possible_duplicate">{t("Possible duplicates","疑似重复")}</option><option value="needs_review">{t("Needs review","待审核")}</option>
       <option value="open">{directionFilter==="ar"?t("Unreceived","未收款"):t("Unpaid","未付款")}</option>
       <option value="partial">{directionFilter==="ar"?t("Partially received","部分收款"):t("Partially paid","部分付款")}</option>
       <option value="settlement_pending">{t("Proof pending approval","凭证待审核")}</option>
@@ -389,9 +407,9 @@ export function FinanceConsole({section}:{section:Section}){
      {shownInvoices.map(i=><tr key={i.id} className={"border-t align-top "+(overdueDays(i.due_date,i.status)>0?"bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-200":"dark:border-neutral-800")}>
       <td className="p-2"><div className="font-medium">{i.document_kind==="credit_note"?t("Credit Note","贷项通知单")+" · ":""}{i.invoice_number||t("Unrecognized","未识别")}</div>{i.document_kind==="credit_note"&&<div className="text-xs">{t("Original invoice","原发票")}: {i.original_invoice_number||"—"}</div>}<div className="text-xs">{i.invoice_date||"—"}</div><a className="text-xs underline" href={fileUrl(entity,i.document_id)}>{i.document_kind==="credit_note"?t("Original Credit Note","原始贷项通知单"):t("Original invoice","原始发票")}</a></td>
       <td className="p-2">{i.approved_party_name||i.counterparty_name||t("Unmatched","未匹配")}<div className="text-xs">{String(i.direction).toUpperCase()} · {i.source==="manual"?t("Manual upload","手动上传"):t("Email","邮件")}</div>{i.source_mailbox&&<div className="text-xs text-neutral-500">{i.source_mailbox} · {i.source_provider}</div>}</td>
-      <td className="p-2">{i.amount_minor!=null?amount(i.document_kind==="credit_note"?-i.amount_minor:i.amount_minor,i.currency):"—"}{i.document_kind!=="credit_note"&&["open","settlement_pending","settled"].includes(i.status)&&<div className="mt-1 text-xs space-y-1"><div>{i.direction==="ar"?t("Received","已收款"):t("Paid","已付款")}: {amount(i.paid_minor,i.currency)}</div>{Number(i.credit_minor)>0&&<><div>{t("Credit Note applied","贷项抵扣")}: {amount(i.credit_minor,i.currency)}</div><div>{t("Net invoice amount","抵扣后净额")}: {amount(Number(i.amount_minor)-Number(i.credit_minor),i.currency)}</div></>}<div className="font-medium">{t("Remaining","剩余")}: {amount(i.remaining_minor,i.currency)}</div>{Number(i.pending_minor)>0&&<div>{t("Pending approval","待审核")}: {amount(i.pending_minor,i.currency)}</div>}</div>}{i.document_kind!=="credit_note"&&<div className="text-xs">{t("Due","到期日")} {i.due_date||"—"}{i.due_date_inferred===1&&<span className="ml-1 text-amber-700 dark:text-amber-300">{t("(estimated +30 days)","（推算 +30 天）")}</span>}</div>}{i.document_kind!=="credit_note"&&overdueDays(i.due_date,i.status)>0&&<div className="text-xs font-bold text-red-700 dark:text-red-300">{t("Overdue by","已逾期")} {overdueDays(i.due_date,i.status)} {t("days","天")}</div>}</td>
+      <td className="p-2">{i.amount_minor!=null?amount(i.document_kind==="credit_note"?-i.amount_minor:i.amount_minor,i.currency):"—"}{i.document_kind!=="credit_note"&&["open","settlement_pending","settled"].includes(i.status)&&<div className="mt-1 text-xs space-y-1"><div>{i.direction==="ar"?t("Received","已收款"):t("Paid","已付款")}: {amount(i.paid_minor,i.currency)}</div>{Number(i.credit_minor)>0&&<><div>{t("Credit Note applied","贷项抵扣")}: {amount(i.credit_minor,i.currency)}</div><div>{t("Net invoice amount","抵扣后净额")}: {amount(Number(i.amount_minor)-Number(i.credit_minor),i.currency)}</div></>}<div className="font-medium">{t("Remaining","剩余")}: {amount(i.remaining_minor,i.currency)}</div>{Number(i.overpaid_minor)>0&&<div className="font-semibold text-amber-700 dark:text-amber-300">{i.direction==="ar"?t("Customer overpayment · unresolved","客户多付款 · 待处理"):t("Supplier overpayment · unresolved","多付供应商 · 待处理")}: {amount(i.overpaid_minor,i.currency)}</div>}{Number(i.pending_minor)>0&&<div>{t("Pending approval","待审核")}: {amount(i.pending_minor,i.currency)}</div>}</div>}{i.document_kind!=="credit_note"&&<div className="text-xs">{t("Due","到期日")} {i.due_date||"—"}{i.due_date_inferred===1&&<span className="ml-1 text-amber-700 dark:text-amber-300">{t("(estimated +30 days)","（推算 +30 天）")}</span>}</div>}{i.document_kind!=="credit_note"&&overdueDays(i.due_date,i.status)>0&&<div className="text-xs font-bold text-red-700 dark:text-red-300">{t("Overdue by","已逾期")} {overdueDays(i.due_date,i.status)} {t("days","天")}</div>}</td>
       <td className="p-2">{i.document_kind==="credit_note"?<span className="text-xs text-neutral-500">{t("No payment","不涉及付款")}</span>:i.direction==="ar"?<span className="text-xs text-neutral-500">{t("AR receiving bank account","应收发票收款账户")}</span>:<span className={i.bank_check==="mismatch"?"text-red-600 font-semibold":""}>{i.bank_check}</span>}<div className="text-xs">{i.invoice_bank_account||t("No account","无银行账号")}</div></td>
-      <td className="p-2"><span className="font-medium">{i.document_kind==="credit_note"&&i.status==="settled"?t("Credit applied","已抵扣"):i.document_kind!=="credit_note"&&i.status==="settled"&&Number(i.credit_minor)>0?t("Settled","已结清"):i.status==="open"?(Number(i.paid_minor)>0?(i.direction==="ar"?t("Partially received","部分收款"):t("Partially paid","部分付款")):(i.direction==="ar"?t("Unreceived","未收款"):t("Unpaid","未付款"))):i.status==="settlement_pending"?t("Proof pending approval","待核销审核"):i.status==="settled"?(i.direction==="ar"?t("Received","已收款"):t("Paid","已付款")):i.status==="needs_review"?t("Needs review","待审核"):i.status}</span>
+      <td className="p-2"><span className="font-medium">{i.document_kind==="credit_note"&&i.status==="settled"?t("Credit applied","已抵扣"):Number(i.overpaid_minor)>0?t("Overpaid · unresolved","已结清 · 多付款待处理"):i.document_kind!=="credit_note"&&i.status==="settled"&&Number(i.credit_minor)>0?t("Settled","已结清"):i.status==="open"?(Number(i.paid_minor)>0?(i.direction==="ar"?t("Partially received","部分收款"):t("Partially paid","部分付款")):(i.direction==="ar"?t("Unreceived","未收款"):t("Unpaid","未付款"))):i.status==="settlement_pending"?t("Proof pending approval","待核销审核"):i.status==="settled"?(i.direction==="ar"?t("Received","已收款"):t("Paid","已付款")):i.status==="needs_review"?t("Needs review","待审核"):i.status}</span>
        <div className="text-xs">{i.extraction_note||""}</div>
        {i.duplicate_status==="possible"&&<div role="alert" className="mt-2 rounded-md border border-amber-500 bg-amber-50 p-2 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100">
         <div className="font-semibold">{t("Possible duplicate invoice","疑似重复发票")}</div>
@@ -425,7 +443,7 @@ export function FinanceConsole({section}:{section:Section}){
        <button className={btn} disabled={busy} onClick={()=>setReview({id:i.id,document_kind:i.document_kind||"invoice",original_invoice_number:i.original_invoice_number||(i.document_kind==="credit_note"?i.invoice_number:"")||"",direction:i.direction==="unknown"?"ap":i.direction,party_root_id:i.party_root_id||"",counterparty_name:i.counterparty_name||"",invoice_number:i.invoice_number||"",invoice_date:i.invoice_date||"",due_date:i.due_date||"",currency:i.currency||"SGD",amount:major(i.amount_minor,i.currency),invoice_bank_account:i.invoice_bank_account||"",invoice_bank_name:i.invoice_bank_name||"",invoice_bank_swift:i.invoice_bank_swift||""})}>{t("Review","审核")}</button>
        <button className={btn} disabled={busy} onClick={()=>void run(async()=>{try{const result=await request(entity,"invoice_reextract",{id:i.id});setReview({...emptyReview});return result;}finally{window.dispatchEvent(new Event("finance-ai-call-updated"));}},t("AI re-extraction completed; verify fields before confirming.","AI 重新识别已完成，请核对资料后再确认。"))}>{busy?t("Processing…","处理中…"):t("Re-extract AI","重新 AI 识别")}</button>
        <button className={btn} disabled={busy} onClick={()=>void run(()=>request(entity,"invoice_reject",{id:i.id}),t("Invoice rejected.","发票已拒绝。"))}>Reject</button>
-      </>:i.status==="open"&&i.document_kind!=="credit_note"?<ProofForm entity={entity} invoice={i} busy={busy} run={run} lang={lang}/>:null}</td>
+      </>:i.status==="open"&&i.document_kind!=="credit_note"?<><ProofForm entity={entity} invoice={i} busy={busy} run={run} lang={lang}/>{config.canManageEntityBanks&&Number(i.paid_minor)===0&&Number(i.pending_minor)===0&&Number(i.credit_minor)===0&&<button type="button" className={btn} disabled={busy} onClick={()=>void withdrawFinance("invoice_withdraw",i.id)}>{t("Withdraw invoice review","撤回发票审核")}</button>}</>:null}{i.document_kind!=="credit_note"&&Number(i.paid_minor)>0&&<button type="button" className={btn} disabled={busy} onClick={()=>void showInvoiceProofs(i.id)}>{t("View receipt / payment proofs","查看收付款凭证")}</button>}</td>
      </tr>)}</tbody></table></div>
     {hasMoreInvoices&&<div className="mt-3 flex items-center justify-between gap-2">
      <p className="text-xs text-neutral-500">{t("Showing recent invoices. Load older records as needed; balances always cover all approved invoices.","当前显示近期导入的发票。可继续加载历史记录；余额统计始终包含全部已批准发票。")}</p>
@@ -453,16 +471,16 @@ export function FinanceConsole({section}:{section:Section}){
         <td className="p-2 font-semibold">{({match:t("Match","一致"),mismatch:t("Mismatch","不一致"),missing:t("Missing","缺失"),not_required:t("Not required","无需校验")} as Record<string,string>)[x.status]}</td>
        </tr>)}</tbody>
       </table></div>
-      <p className={"mt-2 text-sm "+(reviewVerified?"text-emerald-700 dark:text-emerald-300":"text-red-700 dark:text-red-300")}>{isCreditReview?t("The server matches the original invoice and deducts the credit upon approval. Bank verification is not required for a non-cash credit.","审核时服务器自动匹配原发票并抵扣；非现金贷项无需银行账户校验。"):review.direction==="ar"&&!config.entityBanks?.length?t("No company receiving account registered; ask a super administrator to configure it.","本公司尚无登记的收款账户，请超级管理员在财务配置中登记。"):reviewVerified?t("All required fields match. You may confirm the amount.","全部必填资料一致，可以确认金额。"):t("Resolve every mismatch before confirming the amount. SWIFT is required only for USD.","必须先解决全部不一致项才能确认金额。只有 USD 发票要求校验 SWIFT。")}</p>
+      <p className={"mt-2 text-sm "+(reviewVerified?"text-emerald-700 dark:text-emerald-300":"text-red-700 dark:text-red-300")}>{isCreditReview?t("The server deducts the credit even on a settled invoice; any overpayment is recorded separately. No bank verification for non-cash credit.","审核后自动抵扣，包括已结清发票；多付款单独登记，非现金贷项无需银行校验。"):review.direction==="ar"&&!config.entityBanks?.length?t("No company receiving account registered; ask a super administrator to configure it.","本公司尚无登记的收款账户，请超级管理员在财务配置中登记。"):reviewVerified?t("All required fields match. You may confirm the amount.","全部必填资料一致，可以确认金额。"):t("Resolve every mismatch before confirming the amount. SWIFT is required only for USD.","必须先解决全部不一致项才能确认金额。只有 USD 发票要求校验 SWIFT。")}</p>
      </div>
      <button className={primary} disabled={busy||!reviewVerified}>{isCreditReview?t("Approve and apply credit","审核并抵扣"):t("Confirm reviewed invoice","确认金额并审核入账")}</button><button type="button" className={btn+" ml-2"} onClick={()=>setReview({...emptyReview})}>{t("Cancel","取消")}</button>
     </form>
    </section>}
-   <section className={card}><h2 className="mb-3 font-semibold">{t("Receipt / payment proof approvals","收付款凭证审核")} ({settlements.length})</h2>
+   <section id="finance-settlement-proofs" className={card}><h2 className="mb-3 font-semibold">{t("Receipt / payment proof approvals","收付款凭证审核")} ({settlements.length})</h2>{settlementInvoice&&<div className="mb-2 flex flex-wrap items-center gap-2 text-sm">{t("Showing selected invoice proofs","当前仅显示所选发票凭证")}<button type="button" className={btn} disabled={busy} onClick={()=>void showInvoiceProofs("")}>{t("Show all recent proofs","显示全部近期凭证")}</button></div>}
     <div className="overflow-x-auto"><table className="min-w-full text-left text-sm"><thead><tr>{[t("Invoice","发票"),t("Type / Amount","类型与金额"),t("Evidence","凭证"),t("Approval","审核"),t("Action","操作")].map(x=><th key={x} className="p-2 text-xs text-neutral-500">{x}</th>)}</tr></thead><tbody>
      {settlements.map(s=><tr key={s.id} className="border-t align-top dark:border-neutral-800"><td className="p-2">{s.invoice_number||s.invoice_id}</td><td className="p-2">{String(s.direction).toUpperCase()} · {amount(s.amount_minor,s.currency)}<div className="text-xs text-neutral-500">{t("Invoice total","发票总额")}: {amount(s.invoice_amount_minor,s.currency)}</div></td>
       <td className="p-2"><a className="underline" href={fileUrl(entity,s.document_id)}>{s.proof_name||t("Bank proof","银行凭证")}</a></td>
-      <td className="p-2">{s.status==="pending"?t("Pending","待审核"):s.status==="approved"?t("Approved","已批准"):s.status==="rejected"?t("Rejected","已拒绝"):s.status}<div className="text-xs text-neutral-500">{s.decided_at||s.submitted_at}</div><div className="text-xs text-neutral-500">{t("Submitted by","提交人")}: {s.submitter_name||s.submitter_email||s.submitted_by}</div></td>
+      <td className="p-2">{s.reversed_at?t("Approval reversed","已撤回确认"):s.status==="pending"?t("Pending","待审核"):s.status==="approved"?t("Approved","已批准"):s.status==="rejected"?t("Rejected","已拒绝"):s.status}<div className="text-xs text-neutral-500">{s.decided_at||s.submitted_at}</div><div className="text-xs text-neutral-500">{t("Submitted by","提交人")}: {s.submitter_name||s.submitter_email||s.submitted_by}</div>{s.reversed_at&&<div className="text-xs text-amber-700 dark:text-amber-300">{t("Reversed","撤回")}: {s.reversed_at} · {s.reversal_reason}</div>}</td>
       <td className="p-2">{s.status==="pending"?<div className="space-y-2">
        <div className="flex flex-wrap gap-2">
         {assignee(s.approver_user_id,"settlement_assign",s.id,s.submitted_by)}
@@ -472,7 +490,7 @@ export function FinanceConsole({section}:{section:Section}){
        {s.self_review_allowed&&!s.decision_block_reason&&<p className="text-xs text-neutral-500">{t("Super administrator self-review permitted; recorded in the audit log.","超级管理员可自审，操作将记入审计日志。")}</p>}
         {s.decision_block_reason&&<p className="text-xs text-amber-700 dark:text-amber-300">{s.decision_block_reason==="own_submission"?t("You submitted this proof. Another administrator must approve it.","此凭证由当前账号提交，须由另一名管理员审核。"):s.decision_block_reason==="assigned_other"?t("Only the assigned administrator may review this proof.","此凭证已指派给其他管理员，仅指定审批人可审核。"):t("The invoice is no longer awaiting settlement approval.","关联发票不再处于待核销审核状态。")}</p>}
        {settlementFeedback!==null&&settlementFeedback.id===s.id&&<p role="alert" className="text-sm text-red-700 dark:text-red-300">{financeError(lang,settlementFeedback.error)}</p>}
-      </div>:null}</td>
+      </div>:s.can_reverse?<button type="button" className={btn} disabled={busy} onClick={()=>void withdrawFinance("settlement_reverse",s.id)}>{s.direction==="ar"?t("Reverse receipt approval","撤回收款确认"):t("Reverse payment approval","撤回付款确认")}</button>:null}</td>
      </tr>)}</tbody></table></div>
    </section>
    </>}
