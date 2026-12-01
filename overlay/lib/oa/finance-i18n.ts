@@ -38,7 +38,9 @@ export function financeError(language:FinanceLanguage,message:string):string{
  if(language==="en")return message;
  const known=[
   [/Credit note requires one matching/i,"未找到唯一匹配的已审核原发票，请核对公司、往来单位、币种及原发票编号"],
-  [/Credit note exceeds|Credit note cannot be applied/i,"贷项抵扣失败：可能已抵扣、超出剩余余额或原发票有待审核收付款凭证"],
+  [/Credit note exceeds|Credit note cannot be applied/i,"贷项抵扣失败：可能已抵扣、超出发票净额或原发票有待审核收付款凭证"],
+  [/Withdrawal reason must contain/i,"撤回原因至少8个字符"],
+  [/Withdrawal or reversal not permitted|Settlement reversal not permitted|Invoice withdrawal not permitted/i,"无法撤回，请确认没有待审核凭证；撤回发票前必须无有效收付款及贷项"],
   [/Credit note requires its number/i,"请填写贷项通知单编号和原发票编号"],
   [/Credit note counterparty/i,"贷项通知单往来单位与已批准资料不一致"],
   [/Duplicate invoice number|duplicate normalized invoice number/i,"已存在相同发票编号，无法重复入账"],
