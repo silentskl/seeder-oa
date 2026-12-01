@@ -75,6 +75,11 @@ def main():
         status,_=request("/",cookies[slot])
         if status not in (200,301,302,303,307,308):
             raise RuntimeError("Unexpected home status "+str(status))
+        if cookies[slot]:
+            for route in ("/admin/oa/parties", "/admin/oa/finance"):
+                page_status,_=request(route,cookies[slot])
+                if page_status not in (200,301,302,303,307,308,403):
+                    raise RuntimeError("Unexpected authenticated page status "+str(page_status)+" on "+route)
         if session(cookies[slot])!=identities[slot]:
             raise RuntimeError("Session identity changed or crossed requests")
     start=time.monotonic()
