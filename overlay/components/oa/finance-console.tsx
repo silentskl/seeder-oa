@@ -39,8 +39,8 @@ async function request(entityId:string,action:string,data:Record<string,unknown>
 }
 let financeReadSequence=0;
 const freshRead=()=> "&_fresh="+Date.now()+"-"+(++financeReadSequence);
-async function fetchView(entityId:string,view:string,scope="ledger"){
- const res=await fetch("/api/oa/finance?entity_id="+encodeURIComponent(entityId)+"&view="+encodeURIComponent(view)+freshRead()+"&scope="+encodeURIComponent(scope),{cache:"no-store"});
+async function fetchView(entityId:string,view:string,scope="ledger",invoiceId=""){
+ const res=await fetch("/api/oa/finance?entity_id="+encodeURIComponent(entityId)+"&view="+encodeURIComponent(view)+freshRead()+"&scope="+encodeURIComponent(scope)+(invoiceId?"&invoice_id="+encodeURIComponent(invoiceId):""),{cache:"no-store"});
  const json=await res.json().catch(()=>null);
  if(!res.ok||!json?.ok)throw new Error(json?.error||"Unable to load "+view);
  return json.data;
@@ -84,6 +84,8 @@ export function FinanceConsole({section}:{section:Section}){
  const requestVersion=useRef(0);
  const [entity,setEntity]=useState("legacy-primary"),[entities,setEntities]=useState<Row[]>([]);
  const [parties,setParties]=useState<Row[]>([]),[invoices,setInvoices]=useState<Row[]>([]),[settlements,setSettlements]=useState<Row[]>([]);
+ const settlementInvoiceRef=useRef("");
+ const [settlementInvoice,setSettlementInvoice]=useState("");
  const [balances,setBalances]=useState<FinanceBalanceRow[]>([]);
  const [invoiceOffset,setInvoiceOffset]=useState(0),[hasMoreInvoices,setHasMoreInvoices]=useState(false);
  const [activeTab,setActiveTab]=useState<"data"|"config">("data");
@@ -121,7 +123,7 @@ export function FinanceConsole({section}:{section:Section}){
   ];
   if(section!=="parties")jobs.push(
    refresh(()=>fetchInvoicePage(id,0),i=>{setInvoices(i);setInvoiceOffset(i.length);setHasMoreInvoices(i.length===300);}),
-   refresh(()=>fetchView(id,"settlements"),setSettlements),
+   settlementInvoiceRef.current?refresh(()=>fetchView(id,"settlements","ledger",settlementInvoiceRef.current),setSettlements):refresh(()=>fetchView(id,"settlements"),setSettlements),
    refresh(()=>fetchView(id,"balances"),setBalances)
   );
   const results=await Promise.all(jobs);
@@ -198,7 +200,7 @@ export function FinanceConsole({section}:{section:Section}){
   if(uploadLock.current)return;
   setUploadRows([]);setUploadRefreshing(false);
   setSettlementFeedback(null);setRefreshWarning(false);
-  selectedEntity.current=id;requestVersion.current++;
+  selectedEntity.current=id;requestVersion.current++;settlementInvoiceRef.current="";setSettlementInvoice("");
   setEntity(id);setLoading(true);setError("");setNotice("");setParty({...emptyParty});setReview({...emptyReview});setActiveTab("data");setConfigTab("mailboxes");setParties([]);setInvoices([]);setSettlements([]);setBalances([]);setConfig({});setInvoiceOffset(0);setHasMoreInvoices(false);
   window.sessionStorage.setItem("oa.selectedEntity",id);
   void load(id).catch(e=>setError(String(e))).finally(()=>setLoading(false));
@@ -226,6 +228,14 @@ export function FinanceConsole({section}:{section:Section}){
  const isCreditReview=review.document_kind==="credit_note";
  const reviewVerified=!!approvedParty&&(isCreditReview?checks[0]?.status==="match":invoiceReviewVerified(checks));
  const shownInvoices=invoices.filter(i=>i.direction===directionFilter&&(statusFilter==="all"||(statusFilter==="overpaid"?Number(i.overpaid_minor)>0:statusFilter==="credit_note"?i.document_kind==="credit_note":statusFilter==="possible_duplicate"?i.duplicate_status==="possible":statusFilter==="partial"?Number(i.paid_minor)>0&&Number(i.remaining_minor)>0:statusFilter==="open"?i.status==="open"&&Number(i.paid_minor)===0:i.status===statusFilter)));
+ async function showInvoiceProofs(id:string){
+  if(busy)return;
+  const company=entity;
+  setBusy(true);setError("");
+  try{const rows=await fetchView(company,"settlements","ledger",id);if(selectedEntity.current!==company)return;settlementInvoiceRef.current=id;setSettlementInvoice(id);setSettlements(rows);document.getElementById("finance-settlement-proofs")?.scrollIntoView({behavior:"smooth",block:"start"});}
+  catch(e){if(selectedEntity.current===company)setError(e instanceof Error?e.message:String(e));}
+  finally{setBusy(false);}
+ }
  async function withdrawFinance(action:"settlement_reverse"|"invoice_withdraw",id:string){
   if(busy)return;
   const reason=window.prompt(action==="settlement_reverse"?t("Reverse ONLY an incorrect receipt/payment approval. This does not refund money. Reason (at least 8 characters):","仅撤回错误的收付款确认，不代表实际退款。请输入撤回原因（至少8个字符）："):t("Return invoice to review. Reason (at least 8 characters):","将发票撤回待审核。请输入原因（至少8个字符）："));
@@ -433,7 +443,7 @@ export function FinanceConsole({section}:{section:Section}){
        <button className={btn} disabled={busy} onClick={()=>setReview({id:i.id,document_kind:i.document_kind||"invoice",original_invoice_number:i.original_invoice_number||(i.document_kind==="credit_note"?i.invoice_number:"")||"",direction:i.direction==="unknown"?"ap":i.direction,party_root_id:i.party_root_id||"",counterparty_name:i.counterparty_name||"",invoice_number:i.invoice_number||"",invoice_date:i.invoice_date||"",due_date:i.due_date||"",currency:i.currency||"SGD",amount:major(i.amount_minor,i.currency),invoice_bank_account:i.invoice_bank_account||"",invoice_bank_name:i.invoice_bank_name||"",invoice_bank_swift:i.invoice_bank_swift||""})}>{t("Review","审核")}</button>
        <button className={btn} disabled={busy} onClick={()=>void run(async()=>{try{const result=await request(entity,"invoice_reextract",{id:i.id});setReview({...emptyReview});return result;}finally{window.dispatchEvent(new Event("finance-ai-call-updated"));}},t("AI re-extraction completed; verify fields before confirming.","AI 重新识别已完成，请核对资料后再确认。"))}>{busy?t("Processing…","处理中…"):t("Re-extract AI","重新 AI 识别")}</button>
        <button className={btn} disabled={busy} onClick={()=>void run(()=>request(entity,"invoice_reject",{id:i.id}),t("Invoice rejected.","发票已拒绝。"))}>Reject</button>
-      </>:i.status==="open"&&i.document_kind!=="credit_note"?<><ProofForm entity={entity} invoice={i} busy={busy} run={run} lang={lang}/>{config.canManageEntityBanks&&Number(i.paid_minor)===0&&Number(i.pending_minor)===0&&Number(i.credit_minor)===0&&<button type="button" className={btn} disabled={busy} onClick={()=>void withdrawFinance("invoice_withdraw",i.id)}>{t("Withdraw invoice review","撤回发票审核")}</button>}</>:null}</td>
+      </>:i.status==="open"&&i.document_kind!=="credit_note"?<><ProofForm entity={entity} invoice={i} busy={busy} run={run} lang={lang}/>{config.canManageEntityBanks&&Number(i.paid_minor)===0&&Number(i.pending_minor)===0&&Number(i.credit_minor)===0&&<button type="button" className={btn} disabled={busy} onClick={()=>void withdrawFinance("invoice_withdraw",i.id)}>{t("Withdraw invoice review","撤回发票审核")}</button>}</>:null}{i.document_kind!=="credit_note"&&Number(i.paid_minor)>0&&<button type="button" className={btn} disabled={busy} onClick={()=>void showInvoiceProofs(i.id)}>{t("View receipt / payment proofs","查看收付款凭证")}</button>}</td>
      </tr>)}</tbody></table></div>
     {hasMoreInvoices&&<div className="mt-3 flex items-center justify-between gap-2">
      <p className="text-xs text-neutral-500">{t("Showing recent invoices. Load older records as needed; balances always cover all approved invoices.","当前显示近期导入的发票。可继续加载历史记录；余额统计始终包含全部已批准发票。")}</p>
@@ -466,7 +476,7 @@ export function FinanceConsole({section}:{section:Section}){
      <button className={primary} disabled={busy||!reviewVerified}>{isCreditReview?t("Approve and apply credit","审核并抵扣"):t("Confirm reviewed invoice","确认金额并审核入账")}</button><button type="button" className={btn+" ml-2"} onClick={()=>setReview({...emptyReview})}>{t("Cancel","取消")}</button>
     </form>
    </section>}
-   <section className={card}><h2 className="mb-3 font-semibold">{t("Receipt / payment proof approvals","收付款凭证审核")} ({settlements.length})</h2>
+   <section id="finance-settlement-proofs" className={card}><h2 className="mb-3 font-semibold">{t("Receipt / payment proof approvals","收付款凭证审核")} ({settlements.length})</h2>{settlementInvoice&&<div className="mb-2 flex flex-wrap items-center gap-2 text-sm">{t("Showing selected invoice proofs","当前仅显示所选发票凭证")}<button type="button" className={btn} disabled={busy} onClick={()=>void showInvoiceProofs("")}>{t("Show all recent proofs","显示全部近期凭证")}</button></div>}
     <div className="overflow-x-auto"><table className="min-w-full text-left text-sm"><thead><tr>{[t("Invoice","发票"),t("Type / Amount","类型与金额"),t("Evidence","凭证"),t("Approval","审核"),t("Action","操作")].map(x=><th key={x} className="p-2 text-xs text-neutral-500">{x}</th>)}</tr></thead><tbody>
      {settlements.map(s=><tr key={s.id} className="border-t align-top dark:border-neutral-800"><td className="p-2">{s.invoice_number||s.invoice_id}</td><td className="p-2">{String(s.direction).toUpperCase()} · {amount(s.amount_minor,s.currency)}<div className="text-xs text-neutral-500">{t("Invoice total","发票总额")}: {amount(s.invoice_amount_minor,s.currency)}</div></td>
       <td className="p-2"><a className="underline" href={fileUrl(entity,s.document_id)}>{s.proof_name||t("Bank proof","银行凭证")}</a></td>

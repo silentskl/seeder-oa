@@ -100,3 +100,4 @@ CREATE TRIGGER oa_finance_withdrawal_immutable_update BEFORE UPDATE ON oa_financ
 CREATE TRIGGER oa_finance_withdrawal_immutable_delete BEFORE DELETE ON oa_finance_invoice_withdrawal BEGIN SELECT RAISE(ABORT,'Invoice withdrawal is immutable'); END;
 CREATE TRIGGER oa_finance_legacy_paid_immutable BEFORE UPDATE OF legacy_paid_minor ON oa_finance_invoice
 WHEN NEW.legacy_paid_minor<>OLD.legacy_paid_minor BEGIN SELECT RAISE(ABORT,'Legacy cash balance is immutable'); END;
+CREATE TRIGGER oa_finance_legacy_paid_insert_guard BEFORE INSERT ON oa_finance_invoice WHEN NEW.legacy_paid_minor<>0 BEGIN SELECT RAISE(ABORT,'Legacy cash balance cannot be assigned to new invoices'); END;
