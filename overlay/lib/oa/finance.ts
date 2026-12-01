@@ -1,4 +1,6 @@
 import {all,audit,one,run} from "./db";
+import {entityBankCheck} from "./finance-review-checks";
+import {listEntityBanks} from "./finance-entity-banks";
 import {getOaEnv} from "./env";
 import {majorToMinor,normalizeCurrency} from "./money";
 import {extractWithFinanceAi} from "./finance-ai";
@@ -87,7 +89,7 @@ export async function extractInvoice(input:{entityId:string;bytes:Uint8Array;typ
  try{
    if(data?.currency&&data?.total_amount){currency=normalizeCurrency(data.currency);amountMinor=majorToMinor(data.total_amount,currency);if(amountMinor<=0)amountMinor=null;}
  }catch{currency=null;amountMinor=null;reason+=" Invalid amount or currency.";}
- const check=await bankCheck(input.entityId,party?.root_id||null,clean(data?.bank_account,150));
+ const check=direction==="ar"?entityBankCheck({invoice_bank_name:data?.bank_name,invoice_bank_account:data?.bank_account,invoice_bank_swift:data?.bank_swift,currency},await listEntityBanks(input.entityId)):direction==="ap"?await bankCheck(input.entityId,party?.root_id||null,clean(data?.bank_account,150)):"unverified";
  const invoiceDate=validDate(data?.invoice_date),documentDueDate=validDate(data?.due_date);
  const inferred=!!data&&!documentDueDate&&!!invoiceDate;
  const dueDate=documentDueDate||(inferred?dueDatePlus30(invoiceDate):null);
