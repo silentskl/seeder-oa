@@ -37,6 +37,10 @@ export function useFinanceLanguage():[FinanceLanguage,(lang:FinanceLanguage)=>vo
 export function financeError(language:FinanceLanguage,message:string):string{
  if(language==="en")return message;
  const known=[
+  [/Credit note requires one matching/i,"未找到唯一匹配的已审核原发票，请核对公司、往来单位、币种及原发票编号"],
+  [/Credit note exceeds|Credit note cannot be applied/i,"贷项抵扣失败：可能已抵扣、超出剩余余额或原发票有待审核收付款凭证"],
+  [/Credit note requires its number/i,"请填写贷项通知单编号和原发票编号"],
+  [/Credit note counterparty/i,"贷项通知单往来单位与已批准资料不一致"],
   [/Duplicate invoice number|duplicate normalized invoice number/i,"已存在相同发票编号，无法重复入账"],
   [/Invoice review mismatch|correct all required counterparty details/i,"发票与已批准往来单位或本公司收款账户资料不一致，请先更正全部必填校验项"],
   [/Bank account verification required/i,"银行账户验证未通过"],
