@@ -32,12 +32,15 @@ CREATE TRIGGER IF NOT EXISTS oa_finance_business_duplicate_open_update
 CREATE TRIGGER oa_credit_insert_guard BEFORE INSERT ON oa_finance_invoice
 WHEN NEW.credit_invoice_id IS NOT NULL OR (NEW.document_kind='credit_note' AND NEW.status NOT IN ('needs_review','rejected'))
 BEGIN SELECT RAISE(ABORT,'credit note must be posted through review'); END;
+CREATE TRIGGER oa_credit_duplicate_guard BEFORE UPDATE ON oa_finance_invoice
+WHEN NEW.document_kind='credit_note' AND NEW.status='settled' AND OLD.status='needs_review' AND EXISTS(SELECT 1 FROM oa_finance_invoice c WHERE c.id<>NEW.id AND c.entity_id=NEW.entity_id AND c.direction=NEW.direction AND c.party_root_id=NEW.party_root_id AND c.document_kind='credit_note' AND c.status='settled' AND c.invoice_number_key=NEW.invoice_number_key)
+BEGIN SELECT RAISE(ABORT,'credit note already applied'); END;
 CREATE TRIGGER oa_credit_apply_guard BEFORE UPDATE ON oa_finance_invoice
 WHEN NEW.document_kind='credit_note' AND NEW.status NOT IN ('needs_review','rejected') AND OLD.status='needs_review'
 AND (NEW.status<>'settled' OR NEW.credit_invoice_id IS NULL OR NEW.credit_invoice_id=NEW.id OR NEW.amount_minor IS NULL OR typeof(NEW.amount_minor)<>'integer' OR NEW.amount_minor<=0 OR NEW.invoice_number_key='' OR NEW.original_invoice_number='' OR NEW.party_root_id IS NULL OR NEW.direction NOT IN ('ar','ap') OR NEW.currency IS NULL OR NOT EXISTS(
  SELECT 1 FROM oa_finance_invoice i
  WHERE i.id=NEW.credit_invoice_id AND i.entity_id=NEW.entity_id AND i.document_kind='invoice'
- AND i.party_root_id=NEW.party_root_id AND i.direction=NEW.direction AND i.currency=NEW.currency AND i.status='open'
+ AND i.party_root_id=NEW.party_root_id AND i.direction=NEW.direction AND i.currency=NEW.currency AND i.invoice_number=NEW.original_invoice_number AND i.status='open'
  AND NEW.amount_minor<=i.amount_minor
   -COALESCE((SELECT SUM(s.amount_minor) FROM oa_finance_settlement s WHERE s.entity_id=i.entity_id AND s.invoice_id=i.id AND s.status IN ('approved','pending')),0)
   -COALESCE((SELECT SUM(c.amount_minor) FROM oa_finance_invoice c WHERE c.entity_id=i.entity_id AND c.credit_invoice_id=i.id AND c.document_kind='credit_note' AND c.status='settled'),0)
@@ -45,6 +48,7 @@ AND (NEW.status<>'settled' OR NEW.credit_invoice_id IS NULL OR NEW.credit_invoic
 BEGIN SELECT RAISE(ABORT,'credit note invalid target or insufficient balance'); END;
 CREATE TRIGGER oa_credit_immutable BEFORE UPDATE ON oa_finance_invoice
 WHEN (OLD.document_kind='credit_note' AND OLD.status='settled') OR (OLD.status<>'needs_review' AND NEW.document_kind<>OLD.document_kind)
+ OR (OLD.document_kind='invoice' AND EXISTS(SELECT 1 FROM oa_finance_invoice c WHERE c.entity_id=OLD.entity_id AND c.credit_invoice_id=OLD.id AND c.document_kind='credit_note' AND c.status='settled') AND (NEW.id<>OLD.id OR NEW.entity_id<>OLD.entity_id OR NEW.direction<>OLD.direction OR NEW.party_root_id IS NOT OLD.party_root_id OR NEW.currency IS NOT OLD.currency OR NEW.amount_minor IS NOT OLD.amount_minor OR NEW.invoice_number<>OLD.invoice_number OR NEW.invoice_number_key<>OLD.invoice_number_key))
  OR (NEW.credit_invoice_id IS NOT NULL AND (NEW.document_kind<>'credit_note' OR NEW.status<>'settled'))
  OR (OLD.status<>'needs_review' AND OLD.status<>'settled' AND NEW.document_kind='credit_note' AND NEW.status='settled')
 BEGIN SELECT RAISE(ABORT,'credit note posting is immutable'); END;

@@ -95,8 +95,8 @@ export async function extractInvoice(input:{entityId:string;bytes:Uint8Array;typ
  }catch{currency=null;amountMinor=null;reason+=" Invalid amount or currency.";}
  const check=documentKind==="credit_note"?"unverified":direction==="ar"?entityBankCheck({invoice_bank_name:data?.bank_name,invoice_bank_account:data?.bank_account,invoice_bank_swift:data?.bank_swift,currency},await listEntityBanks(input.entityId)):direction==="ap"?await bankCheck(input.entityId,party?.root_id||null,clean(data?.bank_account,150)):"unverified";
  const invoiceDate=validDate(data?.invoice_date),documentDueDate=validDate(data?.due_date);
- const inferred=!!data&&!documentDueDate&&!!invoiceDate;
- const dueDate=documentDueDate||(inferred?dueDatePlus30(invoiceDate):null);
+ const inferred=documentKind==="invoice"&&!!data&&!documentDueDate&&!!invoiceDate;
+ const dueDate=documentKind==="credit_note"?null:documentDueDate||(inferred?dueDatePlus30(invoiceDate):null);
  return {documentKind,originalInvoiceNumber,direction,partyRootId:party?.root_id||null,counterpartyName,invoiceNumber:clean(data?.invoice_number,100),
    invoiceDate,dueDate,dueDateInferred:inferred,
    currency,amountMinor,bankName:clean(data?.bank_name,150),bankAccount:clean(data?.bank_account,150),bankSwift:clean(data?.bank_swift,80),

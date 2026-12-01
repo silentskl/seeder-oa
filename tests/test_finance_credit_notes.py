@@ -31,6 +31,7 @@ class CreditNotes(unittest.TestCase):
   with self.assertRaises(sqlite3.IntegrityError):self.apply('dup')
   self.pay('p2',50000)
   self.assertEqual(self.totals(),('settled',100000,70000,0,30000))
+  with self.assertRaises(sqlite3.IntegrityError):self.db.execute("UPDATE oa_finance_invoice SET amount_minor=1 WHERE id='inv'")
  def test_full_credit_not_cash(self):
   self.draft('cn',amount=100000);self.apply('cn')
   self.assertEqual(self.totals(),('settled',100000,0,0,100000))
@@ -39,6 +40,8 @@ class CreditNotes(unittest.TestCase):
   for id,kwargs in [('x',{'entity':'other'}),('y',{'currency':'SGD'}),('z',{'party':'wrong'}),('over',{'amount':100001})]:
    self.draft(id,**kwargs)
    with self.assertRaises(sqlite3.IntegrityError):self.apply(id)
+  self.draft('wrongref',key='wrongref');self.db.execute("UPDATE oa_finance_invoice SET original_invoice_number='OTHER' WHERE id='wrongref'")
+  with self.assertRaises(sqlite3.IntegrityError):self.apply('wrongref')
   self.pay('pending',20000,False);self.draft('cn')
   with self.assertRaises(sqlite3.IntegrityError):self.apply('cn')
  def test_multiple_distinct_credits(self):

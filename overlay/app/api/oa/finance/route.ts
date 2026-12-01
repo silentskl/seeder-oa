@@ -43,7 +43,7 @@ function withAccess(e:unknown){
  if(e instanceof EntityAccessError)return fail(e.message,e.status);
  const msg=errorText(e);
  if(/Invalid settlement amount or invoice state|Invalid settlement decision or remaining balance/.test(msg))return fail("Settlement amount or invoice state changed; refresh and retry",409);
- if(/credit note|credit_invoice/i.test(msg))return fail("Credit note cannot be applied twice, exceed remaining balance, or target a different invoice",409);
+ if(/credit note|credit_invoice|oa_credit_note_once/i.test(msg))return fail("Credit note cannot be applied twice, exceed remaining balance, or target a different invoice",409);
  if(msg.includes("duplicate normalized invoice number for approved counterparty"))
   return fail("Duplicate normalized invoice number already booked for this company and counterparty.",409);
  if(/^(Invalid|Missing|Select|Invoice|Bank|Cannot|Assignee|Only|This|Party|Settlement|Duplicate|No |A |Proof|Enable|AI extraction|PDF invoice)/.test(msg))return fail(msg,409);
@@ -278,11 +278,13 @@ export async function POST(request:NextRequest){
     if(!/^-?\\d+(?:\\.\\d+)?$/.test(raw)||(raw.split(".")[1]||"").length>digits)return fail("Invalid credit note amount",400);
     const credit=majorToMinor(raw.replace(/^-/,""),currency);
     if(credit<=0)return fail("Invalid credit note amount",400);
-    const targets=await all<{id:string;status:string;remaining_minor:number}>("SELECT i.id,i.status,i.amount_minor-t.paid_minor-t.credit_minor AS remaining_minor FROM oa_finance_invoice i JOIN oa_finance_settlement_totals t ON t.invoice_id=i.id AND t.entity_id=i.entity_id WHERE i.entity_id=? AND i.direction=? AND i.party_root_id=? AND i.currency=? AND i.invoice_number_key=? AND i.document_kind='invoice' AND i.status IN ('open','settlement_pending','settled') LIMIT 2",[entity,direction,root,currency,key]);
+    const targets=await all<{id:string;invoice_number:string;status:string;remaining_minor:number}>("SELECT i.id,i.invoice_number,i.status,i.amount_minor-t.paid_minor-t.credit_minor AS remaining_minor FROM oa_finance_invoice i JOIN oa_finance_settlement_totals t ON t.invoice_id=i.id AND t.entity_id=i.entity_id WHERE i.entity_id=? AND i.direction=? AND i.party_root_id=? AND i.currency=? AND i.invoice_number_key=? AND i.document_kind='invoice' AND i.status IN ('open','settlement_pending','settled') LIMIT 2",[entity,direction,root,currency,key]);
     if(targets.length!==1)return fail("Credit note requires one matching approved original invoice",409);
     const target=targets[0];
+    const duplicateCredit=await one<{id:string}>("SELECT id FROM oa_finance_invoice WHERE entity_id=? AND direction=? AND party_root_id=? AND document_kind='credit_note' AND status='settled' AND invoice_number_key=?",[entity,direction,root,noteKey]);
+    if(duplicateCredit)return fail("Credit note cannot be applied twice",409);
     if(target.status!=="open"||credit>target.remaining_minor)return fail("Credit note exceeds remaining balance or original invoice has pending settlement",409);
-    const changed=await one<{id:string}>("UPDATE oa_finance_invoice SET document_kind='credit_note',original_invoice_number=?,credit_invoice_id=?,direction=?,party_root_id=?,counterparty_name=?,counterparty_key=?,invoice_number=?,invoice_number_key=?,invoice_date=?,currency=?,amount_minor=?,due_date=NULL,due_date_inferred=0,bank_check='unverified',duplicate_status='none',duplicate_of_invoice_id=NULL,duplicate_reason='',status='settled',reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND entity_id=? AND status='needs_review' RETURNING id",[reference,target.id,direction,root,party.company_name,counterpartyKey(party.company_name),number,noteKey,validDate(body.invoice_date),currency,credit,viewer.id,id,entity]);
+    const changed=await one<{id:string}>("UPDATE oa_finance_invoice SET document_kind='credit_note',original_invoice_number=?,credit_invoice_id=?,direction=?,party_root_id=?,counterparty_name=?,counterparty_key=?,invoice_number=?,invoice_number_key=?,invoice_date=?,currency=?,amount_minor=?,due_date=NULL,due_date_inferred=0,bank_check='unverified',duplicate_status='none',duplicate_of_invoice_id=NULL,duplicate_reason='',status='settled',reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND entity_id=? AND status='needs_review' RETURNING id",[target.invoice_number,target.id,direction,root,party.company_name,counterpartyKey(party.company_name),number,noteKey,validDate(body.invoice_date),currency,credit,viewer.id,id,entity]);
     if(!changed)return fail("Invoice is not awaiting review",409);
     await audit(viewer.id,"finance.credit_note.apply","finance_invoice",id,{originalInvoiceId:target.id,creditMinor:credit,currency},entity);
     return ok({status:"settled",document_kind:"credit_note",credit_invoice_id:target.id,credit_minor:credit});
