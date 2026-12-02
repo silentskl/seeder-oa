@@ -4,12 +4,13 @@ import {listEntityBanks} from "./finance-entity-banks";
 import {getOaEnv} from "./env";
 import {majorToMinor,normalizeCurrency} from "./money";
 import {extractWithFinanceAi} from "./finance-ai";
+import {validIsoDate} from "./finance-dates";
 import {duplicateFields,findBusinessInvoiceDuplicate} from "./finance-duplicates";
 
 export const clean=(v:unknown,max=300)=>String(v??"").trim().slice(0,max);
 export const normalizedName=(v:unknown)=>clean(v,300).normalize("NFKC").toLowerCase().replace(/[^a-z0-9\u00c0-\u024f\u3400-\u9fff]+/g,"");
 export const normalizedBank=(v:unknown)=>clean(v,150).toUpperCase().replace(/[^A-Z0-9]/g,"");
-export const validDate=(v:unknown)=>{const s=clean(v,10);return /^\d{4}-\d{2}-\d{2}$/.test(s)&&!Number.isNaN(Date.parse(s+"T00:00:00Z"))?s:null;};
+export const validDate=validIsoDate;
 // Calendar-day arithmetic in UTC; time of day and server/browser timezone do not affect invoice due dates.
 export function dueDatePlus30(invoiceDate:string|null):string|null{
  if(!invoiceDate||!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate))return null;
@@ -24,6 +25,7 @@ export const FINANCE_TYPES=new Set(["application/pdf","image/png","image/jpeg","
 export type Extracted={
  seller_name:string;buyer_name:string;invoice_number:string;invoice_date:string;due_date:string;
  document_kind:string;original_invoice_number:string;
+ invoice_date_raw?:string;due_date_raw?:string;invoice_date_order?:string;due_date_order?:string;
  currency:string;total_amount:string;bank_name:string;bank_account:string;bank_swift:string;notes:string;
 };
 export type ParsedInvoice={
@@ -95,7 +97,9 @@ export async function extractInvoice(input:{entityId:string;bytes:Uint8Array;typ
  }catch{currency=null;amountMinor=null;reason+=" Invalid amount or currency.";}
  const check=documentKind==="credit_note"?"unverified":direction==="ar"?entityBankCheck({invoice_bank_name:data?.bank_name,invoice_bank_account:data?.bank_account,invoice_bank_swift:data?.bank_swift,currency},await listEntityBanks(input.entityId)):direction==="ap"?await bankCheck(input.entityId,party?.root_id||null,clean(data?.bank_account,150)):"unverified";
  const invoiceDate=validDate(data?.invoice_date),documentDueDate=validDate(data?.due_date);
- const inferred=documentKind==="invoice"&&!!data&&!documentDueDate&&!!invoiceDate;
+ if(data?.invoice_date_raw&&!invoiceDate)reason+=" Invalid printed invoice date; confirm manually.";
+ if(data?.due_date_raw&&!documentDueDate)reason+=" Invalid printed due date; confirm manually.";
+ const inferred=documentKind==="invoice"&&!!data&&!data.due_date_raw&&!documentDueDate&&!!invoiceDate;
  const dueDate=documentKind==="credit_note"?null:documentDueDate||(inferred?dueDatePlus30(invoiceDate):null);
  return {documentKind,originalInvoiceNumber,direction,partyRootId:party?.root_id||null,counterpartyName,invoiceNumber:clean(data?.invoice_number,100),
    invoiceDate,dueDate,dueDateInferred:inferred,
