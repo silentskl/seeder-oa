@@ -8,6 +8,7 @@ import {bankCheck,clean,createInvoice,extractInvoice,mailAddress,normalizedBank,
 import {getOaEnv} from "@/lib/oa/env";
 import {runtimeFinanceAiSettings,publicFinanceAiSettings,recentFinanceAiCalls,FinanceAiError} from "@/lib/oa/finance-ai";
 import {majorToMinor,normalizeCurrency} from "@/lib/oa/money";
+import {validIsoDate} from "@/lib/oa/finance-dates";
 import {listEntityBanks} from "@/lib/oa/finance-entity-banks";
 import {invoiceReviewChecks,invoiceReviewVerified,entityBankCheck} from "@/lib/oa/finance-review-checks";
 import {duplicateFields,findBusinessInvoiceDuplicate,invoiceNumberKey,counterpartyKey} from "@/lib/oa/finance-duplicates";
@@ -19,7 +20,7 @@ const ok=(data:unknown,status=200)=>NextResponse.json({ok:true,data},{status,hea
 const fail=(error:string,status=400)=>NextResponse.json({ok:false,error},{status,headers:financeHeaders});
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
 function checkEmail(v:unknown){const s=clean(v,320);if(s&&!mailAddress(s))throw new Error("Invalid email address");return s.toLowerCase();}
-function validDate(v:unknown){const s=clean(v,10);if(s&&!/^\d{4}-\d{2}-\d{2}$/.test(s))throw new Error("Invalid YYYY-MM-DD date");return s||null;}
+function validDate(v:unknown){const s=String(v??"").trim();if(s&&!validIsoDate(s))throw new Error("Invalid YYYY-MM-DD date");return s||null;}
 function partyType(v:unknown){const s=clean(v,12);if(!["supplier","customer","both"].includes(s))throw new Error("Invalid supplier/customer type");return s;}
 async function adminAssignee(entity:string,userId:string,proposer:string,allowPartySelfAssignment=false){
  const member=await one<{user_id:string}>("SELECT user_id FROM oa_entity_member WHERE entity_id=? AND user_id=? AND role='admin' AND active=1",[entity,userId]);
@@ -277,7 +278,7 @@ export async function POST(request:NextRequest){
     if(!key||!noteKey)return fail("Credit note requires its number and original invoice number",409);
     const raw=String(body.amount??"").trim();
     const digits=new Intl.NumberFormat("en",{style:"currency",currency}).resolvedOptions().maximumFractionDigits??2;
-    if(!/^-?\\d+(?:\\.\\d+)?$/.test(raw)||(raw.split(".")[1]||"").length>digits)return fail("Invalid credit note amount",400);
+    if(!/^-?[0-9]+(?:[.][0-9]+)?$/.test(raw)||(raw.split(".")[1]||"").length>digits)return fail("Invalid credit note amount",400);
     const credit=majorToMinor(raw.replace(/^-/,""),currency);
     if(credit<=0)return fail("Invalid credit note amount",400);
     const targets=await all<{id:string;invoice_number:string;status:string;credit_capacity_minor:number}>("SELECT i.id,i.invoice_number,i.status,i.amount_minor-t.credit_minor AS credit_capacity_minor FROM oa_finance_invoice i JOIN oa_finance_settlement_totals t ON t.invoice_id=i.id AND t.entity_id=i.entity_id WHERE i.entity_id=? AND i.direction=? AND i.party_root_id=? AND i.currency=? AND i.invoice_number_key=? AND i.document_kind='invoice' AND i.status IN ('open','settlement_pending','settled') LIMIT 2",[entity,direction,root,currency,key]);
@@ -289,7 +290,8 @@ export async function POST(request:NextRequest){
     const changed=await one<{id:string}>("UPDATE oa_finance_invoice SET document_kind='credit_note',original_invoice_number=?,credit_invoice_id=?,direction=?,party_root_id=?,counterparty_name=?,counterparty_key=?,invoice_number=?,invoice_number_key=?,invoice_date=?,currency=?,amount_minor=?,due_date=NULL,due_date_inferred=0,bank_check='unverified',duplicate_status='none',duplicate_of_invoice_id=NULL,duplicate_reason='',status='settled',reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND entity_id=? AND status='needs_review' RETURNING id",[target.invoice_number,target.id,direction,root,party.company_name,counterpartyKey(party.company_name),number,noteKey,validDate(body.invoice_date),currency,credit,viewer.id,id,entity]);
     if(!changed)return fail("Invoice is not awaiting review",409);
     await audit(viewer.id,"finance.credit_note.apply","finance_invoice",id,{originalInvoiceId:target.id,creditMinor:credit,currency},entity);
-    return ok({status:"settled",document_kind:"credit_note",credit_invoice_id:target.id,credit_minor:credit});
+    const original=await one<{id:string;status:string;paid_minor:number;pending_minor:number;credit_minor:number;remaining_minor:number;overpaid_minor:number}>("SELECT i.id,i.status,t.paid_minor,t.pending_minor,t.credit_minor,MAX(0,i.amount_minor-t.paid_minor-t.credit_minor) AS remaining_minor,MAX(0,t.paid_minor+t.credit_minor-i.amount_minor) AS overpaid_minor FROM oa_finance_invoice i JOIN oa_finance_settlement_totals t ON t.invoice_id=i.id AND t.entity_id=i.entity_id WHERE i.id=? AND i.entity_id=?",[target.id,entity]);
+    return ok({id,status:"settled",document_kind:"credit_note",credit_invoice_id:target.id,credit_minor:credit,original_invoice_number:target.invoice_number,original});
    }
    // AR uses registered Entity accounts; AP uses the approved supplier.
    const entityBanks=direction==="ar"?await listEntityBanks(entity):[];

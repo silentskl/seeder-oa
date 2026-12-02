@@ -97,6 +97,8 @@ export function FinanceConsole({section}:{section:Section}){
  const [error,setError]=useState(""),[notice,setNotice]=useState("");
  const [refreshWarning,setRefreshWarning]=useState(false);
  const [settlementFeedback,setSettlementFeedback]=useState<{id:string;error:string}|null>(null);
+ const [reviewFeedback,setReviewFeedback]=useState<{id:string;error:string}|null>(null);
+ const [reviewSuccess,setReviewSuccess]=useState("");
  const [directionFilter,setDirectionFilter]=useState("ar");
  const [uploadRows,setUploadRows]=useState<InvoiceUploadRow[]>([]);
  const [uploadRefreshing,setUploadRefreshing]=useState(false);
@@ -201,7 +203,7 @@ export function FinanceConsole({section}:{section:Section}){
   setUploadRows([]);setUploadRefreshing(false);
   setSettlementFeedback(null);setRefreshWarning(false);
   selectedEntity.current=id;requestVersion.current++;settlementInvoiceRef.current="";setSettlementInvoice("");
-  setEntity(id);setLoading(true);setError("");setNotice("");setParty({...emptyParty});setReview({...emptyReview});setActiveTab("data");setConfigTab("mailboxes");setParties([]);setInvoices([]);setSettlements([]);setBalances([]);setConfig({});setInvoiceOffset(0);setHasMoreInvoices(false);
+  setEntity(id);setLoading(true);setError("");setNotice("");setReviewFeedback(null);setReviewSuccess("");setParty({...emptyParty});setReview({...emptyReview});setActiveTab("data");setConfigTab("mailboxes");setParties([]);setInvoices([]);setSettlements([]);setBalances([]);setConfig({});setInvoiceOffset(0);setHasMoreInvoices(false);
   window.sessionStorage.setItem("oa.selectedEntity",id);
   void load(id).catch(e=>setError(String(e))).finally(()=>setLoading(false));
  }
@@ -228,6 +230,26 @@ export function FinanceConsole({section}:{section:Section}){
  const isCreditReview=review.document_kind==="credit_note";
  const reviewVerified=!!approvedParty&&(isCreditReview?checks[0]?.status==="match":invoiceReviewVerified(checks));
  const shownInvoices=invoices.filter(i=>i.direction===directionFilter&&(statusFilter==="all"||(statusFilter==="overpaid"?Number(i.overpaid_minor)>0:statusFilter==="credit_note"?i.document_kind==="credit_note":statusFilter==="possible_duplicate"?i.duplicate_status==="possible":statusFilter==="partial"?Number(i.paid_minor)>0&&Number(i.remaining_minor)>0:statusFilter==="open"?i.status==="open"&&Number(i.paid_minor)===0:i.status===statusFilter)));
+ async function submitInvoiceReview(){
+  if(busy||!reviewVerified||!review.id)return;
+  const company=entity,id=String(review.id),submitted={...review};
+  const credit=submitted.document_kind==="credit_note";
+  const message=credit?t("Credit Note applied.","贷项通知单已抵扣。"):t("Invoice reviewed and opened.","发票审核通过，已计入待结清账款。");
+  setReviewFeedback(null);setReviewSuccess("");
+  await run(async()=>{
+   try{
+    const result=await request(company,"invoice_review",submitted);
+    if(selectedEntity.current!==company)return;
+    if(credit&&result.status==="settled"){
+     setInvoices(prev=>prev.map(row=>row.id===id?{...row,status:result.status,document_kind:"credit_note",credit_invoice_id:result.credit_invoice_id,original_invoice_number:result.original_invoice_number,invoice_number:submitted.invoice_number,invoice_date:submitted.invoice_date,currency:submitted.currency,direction:submitted.direction,party_root_id:submitted.party_root_id,counterparty_name:submitted.counterparty_name,approved_party_name:submitted.counterparty_name,amount_minor:result.credit_minor,due_date:null,due_date_inferred:0,duplicate_status:"none",duplicate_of_invoice_id:null,remaining_minor:null,paid_minor:0,pending_minor:0}:result.original&&row.id===result.original.id?{...row,...result.original}:row));
+    }
+    setReview({...emptyReview});setReviewSuccess(message);
+   }catch(e){
+    if(selectedEntity.current===company)setReviewFeedback({id,error:e instanceof Error?e.message:String(e)});
+    throw e;
+   }
+  },message);
+ }
  async function showInvoiceProofs(id:string){
   if(busy)return;
   const company=entity;
@@ -440,7 +462,7 @@ export function FinanceConsole({section}:{section:Section}){
          void run(()=>request(entity,"invoice_duplicate_dismiss",{id:i.id,note}),t("Duplicate warning cleared. Complete invoice review.","疑似重复提示已排除，请继续审核发票。"));
         }}>{t("Clear warning","排除重复")}</button>
        </div>}
-       <button className={btn} disabled={busy} onClick={()=>setReview({id:i.id,document_kind:i.document_kind||"invoice",original_invoice_number:i.original_invoice_number||(i.document_kind==="credit_note"?i.invoice_number:"")||"",direction:i.direction==="unknown"?"ap":i.direction,party_root_id:i.party_root_id||"",counterparty_name:i.counterparty_name||"",invoice_number:i.invoice_number||"",invoice_date:i.invoice_date||"",due_date:i.due_date||"",currency:i.currency||"SGD",amount:major(i.amount_minor,i.currency),invoice_bank_account:i.invoice_bank_account||"",invoice_bank_name:i.invoice_bank_name||"",invoice_bank_swift:i.invoice_bank_swift||""})}>{t("Review","审核")}</button>
+       <button className={btn} disabled={busy} onClick={()=>{setReviewFeedback(null);setReviewSuccess("");setReview({id:i.id,document_kind:i.document_kind||"invoice",original_invoice_number:i.original_invoice_number||(i.document_kind==="credit_note"?i.invoice_number:"")||"",direction:i.direction==="unknown"?"ap":i.direction,party_root_id:i.party_root_id||"",counterparty_name:i.counterparty_name||"",invoice_number:i.invoice_number||"",invoice_date:i.invoice_date||"",due_date:i.due_date||"",currency:i.currency||"SGD",amount:major(i.amount_minor,i.currency),invoice_bank_account:i.invoice_bank_account||"",invoice_bank_name:i.invoice_bank_name||"",invoice_bank_swift:i.invoice_bank_swift||""});}}>{t("Review","审核")}</button>
        <button className={btn} disabled={busy} onClick={()=>void run(async()=>{try{const result=await request(entity,"invoice_reextract",{id:i.id});setReview({...emptyReview});return result;}finally{window.dispatchEvent(new Event("finance-ai-call-updated"));}},t("AI re-extraction completed; verify fields before confirming.","AI 重新识别已完成，请核对资料后再确认。"))}>{busy?t("Processing…","处理中…"):t("Re-extract AI","重新 AI 识别")}</button>
        <button className={btn} disabled={busy} onClick={()=>void run(()=>request(entity,"invoice_reject",{id:i.id}),t("Invoice rejected.","发票已拒绝。"))}>Reject</button>
       </>:i.status==="open"&&i.document_kind!=="credit_note"?<><ProofForm entity={entity} invoice={i} busy={busy} run={run} lang={lang}/>{config.canManageEntityBanks&&Number(i.paid_minor)===0&&Number(i.pending_minor)===0&&Number(i.credit_minor)===0&&<button type="button" className={btn} disabled={busy} onClick={()=>void withdrawFinance("invoice_withdraw",i.id)}>{t("Withdraw invoice review","撤回发票审核")}</button>}</>:null}{i.document_kind!=="credit_note"&&Number(i.paid_minor)>0&&<button type="button" className={btn} disabled={busy} onClick={()=>void showInvoiceProofs(i.id)}>{t("View receipt / payment proofs","查看收付款凭证")}</button>}</td>
@@ -450,16 +472,17 @@ export function FinanceConsole({section}:{section:Section}){
      <button type="button" className={btn} disabled={busy} onClick={()=>void loadMoreInvoices()}>{t("Load older invoices","加载更早发票")}</button>
     </div>}
    </section>
+   {reviewSuccess&&<div role="status" className="rounded-md border p-3 text-sm text-emerald-700 dark:text-emerald-300">{reviewSuccess}</div>}
    {review.id&&<section className={card}><h2 className="mb-3 font-semibold">{t("Review invoice","审核发票")} · {review.invoice_number||review.id}</h2>
     {invoices.find(i=>i.id===review.id)?.duplicate_status==="possible"&&<p role="alert" className="rounded-md border border-amber-400 p-3 text-sm text-amber-900 dark:text-amber-300">{t("Possible duplicate: compare the originals and resolve the warning before approving.","发现疑似重复发票：请先对照原件并处理重复提示，再批准入账。")}</p>}
-    <form className="space-y-3" onSubmit={e=>{e.preventDefault();void run(async()=>{await request(entity,"invoice_review",review);setReview({...emptyReview});},isCreditReview?t("Credit Note applied.","贷项通知单已抵扣。"):t("Invoice reviewed and opened.","发票审核通过，已计入待结清账款。"));}}>
+    <form className="space-y-3" onSubmit={e=>{e.preventDefault();void submitInvoiceReview();}}>
      <div className="grid gap-3 sm:grid-cols-3">
       <label className="text-xs">{t("Document type","单据类型")}<select className={input+" mt-1"} value={review.document_kind} onChange={e=>setReview(s=>({...s,document_kind:e.target.value,original_invoice_number:s.original_invoice_number||s.invoice_number}))}><option value="invoice">Invoice</option><option value="credit_note">Credit Note</option></select></label>
       {isCreditReview&&<Field label={t("Original invoice number","原发票编号")} name="original_invoice_number" value={review.original_invoice_number} required onChange={v=>setReview(s=>({...s,original_invoice_number:v}))}/>}
       <label className="text-xs">AR / AP<select className={input+" mt-1"} value={review.direction} onChange={e=>setReview(s=>({...s,direction:e.target.value,party_root_id:""}))}><option value="ap">{t("AP / Payable","应付账款")}</option><option value="ar">{t("AR / Receivable","应收账款")}</option></select></label>
       <label className="text-xs">{t("Approved counterparty","已批准的往来单位")}<select className={input+" mt-1"} value={review.party_root_id} required onChange={e=>setReview(s=>({...s,party_root_id:e.target.value}))}><option value="">{t("Select...","请选择…")}</option>
        {approved.filter(p=>p.party_type==="both"||p.party_type===(review.direction==="ap"?"supplier":"customer")).map(p=><option key={p.root_id} value={p.root_id}>{p.company_name}</option>)}</select></label>
-      {([[t("Invoice company name","发票公司名称"),"counterparty_name"],[t("Bank name","银行名称"),"invoice_bank_name"],[t("Bank account","银行账号"),"invoice_bank_account"],[t("SWIFT / BIC (USD only)","SWIFT / BIC（仅 USD 必填）"),"invoice_bank_swift"],[isCreditReview?t("Credit Note number","贷项通知单编号"):t("Invoice number","发票编号"),"invoice_number"],[t("Invoice date","开票日期"),"invoice_date"],[t("Due date","到期日"),"due_date"],[t("Currency","币种"),"currency"],[isCreditReview?t("Credit amount","抵扣金额"):t("Total amount","账单金额"),"amount"]] as const).filter(([,k])=>!isCreditReview||!["invoice_bank_name","invoice_bank_account","invoice_bank_swift","due_date"].includes(k)).map(([label,k])=><Field key={k} label={label} name={k} value={review[k]} required={["counterparty_name","invoice_bank_name","invoice_bank_account","invoice_number","currency","amount"].includes(k)||(k==="invoice_bank_swift"&&review.currency.trim().toUpperCase()==="USD")} disabled={k==="amount"&&!reviewVerified} onChange={v=>setReview(s=>({...s,[k]:v}))}/>)}
+      {([[t("Invoice company name","发票公司名称"),"counterparty_name"],[t("Bank name","银行名称"),"invoice_bank_name"],[t("Bank account","银行账号"),"invoice_bank_account"],[t("SWIFT / BIC (USD only)","SWIFT / BIC（仅 USD 必填）"),"invoice_bank_swift"],[isCreditReview?t("Credit Note number","贷项通知单编号"):t("Invoice number","发票编号"),"invoice_number"],[t("Invoice date","开票日期"),"invoice_date"],[t("Due date","到期日"),"due_date"],[t("Currency","币种"),"currency"],[isCreditReview?t("Credit amount","抵扣金额"):t("Total amount","账单金额"),"amount"]] as const).filter(([,k])=>!isCreditReview||!["invoice_bank_name","invoice_bank_account","invoice_bank_swift","due_date"].includes(k)).map(([label,k])=><Field key={k} label={label} name={k} value={review[k]} type={k==="invoice_date"||k==="due_date"?"date":"text"} required={["counterparty_name","invoice_bank_name","invoice_bank_account","invoice_number","currency","amount"].includes(k)||(k==="invoice_bank_swift"&&review.currency.trim().toUpperCase()==="USD")} disabled={k==="amount"&&!reviewVerified} onChange={v=>setReview(s=>({...s,[k]:v}))}/>)}
      </div>
      <div role="status" className="rounded-lg border p-3 dark:border-neutral-800">
       <h3 className="mb-2 font-semibold">{isCreditReview?t("Credit Note · verify counterparty and original invoice","贷项通知单 · 核对往来单位及原发票"):review.direction==="ar"?t("Invoice vs approved customer and company receiving account","发票与已批准客户及本公司收款账户对照"):t("Invoice vs approved supplier","发票与已批准供应商资料对照")}</h3>
@@ -473,7 +496,8 @@ export function FinanceConsole({section}:{section:Section}){
       </table></div>
       <p className={"mt-2 text-sm "+(reviewVerified?"text-emerald-700 dark:text-emerald-300":"text-red-700 dark:text-red-300")}>{isCreditReview?t("The server deducts the credit even on a settled invoice; any overpayment is recorded separately. No bank verification for non-cash credit.","审核后自动抵扣，包括已结清发票；多付款单独登记，非现金贷项无需银行校验。"):review.direction==="ar"&&!config.entityBanks?.length?t("No company receiving account registered; ask a super administrator to configure it.","本公司尚无登记的收款账户，请超级管理员在财务配置中登记。"):reviewVerified?t("All required fields match. You may confirm the amount.","全部必填资料一致，可以确认金额。"):t("Resolve every mismatch before confirming the amount. SWIFT is required only for USD.","必须先解决全部不一致项才能确认金额。只有 USD 发票要求校验 SWIFT。")}</p>
      </div>
-     <button className={primary} disabled={busy||!reviewVerified}>{isCreditReview?t("Approve and apply credit","审核并抵扣"):t("Confirm reviewed invoice","确认金额并审核入账")}</button><button type="button" className={btn+" ml-2"} onClick={()=>setReview({...emptyReview})}>{t("Cancel","取消")}</button>
+     {reviewFeedback!==null&&reviewFeedback.id===review.id&&<div role="alert" className="rounded-md border border-red-300 p-3 text-sm text-red-700 dark:text-red-300">{financeError(lang,reviewFeedback.error)}{lang==="zh"&&<div className="mt-1 text-xs break-words">{reviewFeedback.error}</div>}</div>}
+     <button type="submit" className={primary} disabled={busy||!reviewVerified}>{busy?t("Processing…","处理中…"):isCreditReview?t("Approve and apply credit","审核并抵扣"):t("Confirm reviewed invoice","确认金额并审核入账")}</button><button type="button" className={btn+" ml-2"} disabled={busy} onClick={()=>{setReview({...emptyReview});setReviewFeedback(null);}}>{t("Cancel","取消")}</button>
     </form>
    </section>}
    <section id="finance-settlement-proofs" className={card}><h2 className="mb-3 font-semibold">{t("Receipt / payment proof approvals","收付款凭证审核")} ({settlements.length})</h2>{settlementInvoice&&<div className="mb-2 flex flex-wrap items-center gap-2 text-sm">{t("Showing selected invoice proofs","当前仅显示所选发票凭证")}<button type="button" className={btn} disabled={busy} onClick={()=>void showInvoiceProofs("")}>{t("Show all recent proofs","显示全部近期凭证")}</button></div>}

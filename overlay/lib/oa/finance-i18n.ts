@@ -37,6 +37,8 @@ export function useFinanceLanguage():[FinanceLanguage,(lang:FinanceLanguage)=>vo
 export function financeError(language:FinanceLanguage,message:string):string{
  if(language==="en")return message;
  const known=[
+  [/Invalid credit note amount/i,"贷项抵扣金额无效：必须大于零且符合币种小数位要求"],
+  [/Invalid YYYY-MM-DD date/i,"日期无效，请选择正确的年月日"],
   [/Credit note requires one matching/i,"未找到唯一匹配的已审核原发票，请核对公司、往来单位、币种及原发票编号"],
   [/Credit note exceeds|Credit note cannot be applied/i,"贷项抵扣失败：可能已抵扣、超出发票净额或原发票有待审核收付款凭证"],
   [/Withdrawal reason must contain/i,"撤回原因至少8个字符"],
