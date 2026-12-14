@@ -336,9 +336,12 @@ export async function GET(request: NextRequest) {
       const userId=text(query.get("userId")||"",100);
       const from=text(query.get("from")||"",10);
       const to=text(query.get("to")||"",10);
+      const status=text(query.get("status")||"",20);
+      if(status && status!=="ALL" && !["submitted","approved","paid","rejected","cancelled"].includes(status))return fail("Invalid expense status",400);
       if ((from&&!/^\d{4}-\d{2}-\d{2}$/.test(from))||(to&&!/^\d{4}-\d{2}-\d{2}$/.test(to)))return fail("Invalid date",400);
       const where=[`x.entity_id=${companySql}`],params:any[]=[];
       if(userId&&userId!=="ALL"){where.push("x.user_id=?");params.push(userId);}
+      if(status&&status!=="ALL"){where.push("x.status=?");params.push(status);}
       if(from){where.push("x.expense_date>=?");params.push(from);}
       if(to){where.push("x.expense_date<=?");params.push(to);}
       const filter=where.join(" AND ");
@@ -350,12 +353,16 @@ export async function GET(request: NextRequest) {
         FROM oa_expense_claim x WHERE ${filter}
         GROUP BY category,currency ORDER BY category,currency`,params);
       const count=await one<{total:number}>(`SELECT COUNT(*) AS total FROM oa_expense_claim x WHERE ${filter}`,params);
-      const records=await all(`SELECT x.id,x.user_id,x.category,x.status,x.expense_date,x.description,
-         x.reimbursement_amount_minor,x.reimbursement_currency,u.name,u.email
+      const records=await withExpenseItems(await all<Record<string,unknown>>(`SELECT x.id,x.user_id,x.category,x.status,x.expense_date,x.description,
+         x.reimbursement_amount_minor,x.reimbursement_currency,x.receipt_file_id,f.original_name AS receipt_name,u.name,u.email
          FROM oa_expense_claim x JOIN user u ON u.id=x.user_id
+         LEFT JOIN oa_file f ON f.id=x.receipt_file_id AND f.entity_id=x.entity_id
          WHERE ${filter} ORDER BY x.expense_date DESC,x.id DESC LIMIT ? OFFSET ?`,
-         [...params,pageSize,(page-1)*pageSize]);
-      return ok({records,totals,total:Number(count?.total||0),page,pageSize});
+         [...params,pageSize,(page-1)*pageSize]),companyId);
+      const employees=await all<{id:string;label:string}>(`SELECT DISTINCT x.user_id AS id,COALESCE(NULLIF(u.name,''),u.email,x.user_id) AS label
+         FROM oa_expense_claim x JOIN user u ON u.id=x.user_id
+         WHERE x.entity_id=${companySql} ORDER BY label,id`);
+      return ok({records,employees,totals,total:Number(count?.total||0),page,pageSize});
     }
 
     if (resource === "employees") {
